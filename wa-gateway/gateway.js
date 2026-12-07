@@ -33,8 +33,7 @@ const {
     DisconnectReason,
     fetchLatestBaileysVersion,
     makeCacheableSignalKeyStore,
-} = require('@whiskeysockets/baileys');
-const { Boom } = require('@hapi/boom');
+} = require('baileys'); // v7 ESM, dimuat via require(esm) Node >= 22.12 (sama dengan wa-bot)
 const qrcode = require('qrcode-terminal');
 const QRCode = require('qrcode');
 const express = require('express');
@@ -199,9 +198,8 @@ async function startBot() {
         if (connection === 'close') {
             isReady = false;
             qrData = null;
-            const code = lastDisconnect?.error instanceof Boom
-                ? lastDisconnect.error.output.statusCode
-                : 0;
+            // Jangan `instanceof Boom`: Baileys membawa @hapi/boom versinya sendiri.
+            const code = lastDisconnect?.error?.output?.statusCode || 0;
             const shouldReconnect = code !== DisconnectReason.loggedOut;
             log(`Koneksi terputus (kode ${code}). Reconnect: ${shouldReconnect}`);
             if (shouldReconnect) setTimeout(startBot, 5000);
