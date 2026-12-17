@@ -125,6 +125,12 @@
     <input type="text" name="keterangan" placeholder="Opsional…"
            style="border-radius:10px;font-size:.9rem"
            class="form-control">
+    <div class="form-check mt-2" id="wrapBukanGanda" style="display:none">
+      <input class="form-check-input" type="checkbox" name="bukan_ganda" value="1" id="cekBukanGanda">
+      <label class="form-check-label small" for="cekBukanGanda">
+        Bukan input ganda — ini setoran yang berbeda
+      </label>
+    </div>
   </div>
 
   {# ── Info Kegiatan (keluar) ──────────────────────────── #}
@@ -389,7 +395,8 @@ form.addEventListener('submit', function(e) {
     nama_kegiatan: fd.get('nama_kegiatan') || null,
     lokasi: fd.get('lokasi') || null,
     jumlah_mustahik: fd.get('jumlah_mustahik') || null,
-    akun_kas_id: fd.get('akun_kas_id') || null
+    akun_kas_id: fd.get('akun_kas_id') || null,
+    bukan_ganda: fd.get('bukan_ganda') ? 1 : 0
   };
 
   fetch('/api/marketing/transaksi', {
@@ -406,6 +413,9 @@ form.addEventListener('submit', function(e) {
       setTimeout(function() { window.location.href = '/marketing'; }, 800);
     } else {
       OfflineStore.showToast(res.data.message || 'Gagal menyimpan.', 'danger');
+      if (res.data.status === 'mirip') {
+        document.getElementById('wrapBukanGanda').style.display = '';
+      }
       kunciTombol(false);
     }
   })

@@ -132,7 +132,8 @@
               {% endif %}
             {% endif %}
             <form method="POST" action="/admin/transaksi/hapus/{{ t.id }}"
-                  onsubmit="return confirm('Hapus transaksi ini?')">
+                  onsubmit="var a = prompt('Alasan menghapus transaksi ini? (wajib, tersimpan di log)'); if (!a || !a.trim()) return false; this.alasan.value = a; return true;">
+              <input type="hidden" name="alasan">
               <button class="btn btn-sm btn-link text-danger p-0"><i class="bi bi-trash"></i></button>
             </form>
           </td>
@@ -257,6 +258,12 @@
         <div class="col-md-6">
           <label class="form-label fw-semibold">Keterangan</label>
           <input type="text" name="keterangan" class="form-control" placeholder="Opsional">
+          <div class="form-check mt-1">
+            <input class="form-check-input" type="checkbox" name="bukan_ganda" value="1" id="cekBukanGanda">
+            <label class="form-check-label small text-muted" for="cekBukanGanda">
+              Bukan input ganda (centang hanya jika sistem menolak karena mirip transaksi lain)
+            </label>
+          </div>
         </div>
         <div class="col-12" id="kegiatanFields" style="display:none">
           <div class="p-3 rounded" style="background:var(--bg);border:1px solid var(--border)">

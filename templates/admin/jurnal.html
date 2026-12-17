@@ -50,7 +50,8 @@
           <td class="small">{{ j.petugas }}</td>
           <td>
             <form method="POST" action="/admin/jurnal/hapus/{{ j.id }}"
-                  onsubmit="return confirm('Hapus jurnal ini beserta transaksi terkait?')">
+                  onsubmit="var a = prompt('Alasan menghapus jurnal ini beserta transaksinya? (wajib, tersimpan di log)'); if (!a || !a.trim()) return false; this.alasan.value = a; return true;">
+              <input type="hidden" name="alasan">
               <button class="btn btn-sm btn-link text-danger p-0"><i class="bi bi-trash"></i></button>
             </form>
           </td>
@@ -100,7 +101,9 @@
         </div>
         <div class="col-md-6">
           <label class="form-label fw-semibold">Keterangan</label>
-          <input type="text" name="keterangan" class="form-control" placeholder="Transfer antar dana, penyusutan, dll">
+          <input type="text" name="keterangan" class="form-control" required
+                 placeholder="Contoh: Hibah penutup defisit SSG Desember 2026 dari infak tidak terikat">
+          <div class="form-text">Debit = akun penerimaan dana tujuan (4.x). Kredit = 5.2.8 Hibah ke Dana Lain atau akun penyaluran dana asal. Dana infak terikat tidak bisa dipindah.</div>
         </div>
       </div>
       <div class="modal-footer">

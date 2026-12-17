@@ -41,9 +41,49 @@ def _default_akun_kas_id(conn):
     return row['id'] if row else None
 
 
+class TransaksiMirip(Exception):
+    """Transaksi baru diduga input ganda dari transaksi yg sudah ada (lihat
+    cari_transaksi_mirip). Caller tampilkan pesannya & minta konfirmasi."""
+    def __init__(self, row):
+        self.row = row
+        super().__init__(
+            f"Diduga input ganda: transaksi #{row['id']} tgl {row['tanggal']} sebesar "
+            f"{format_rupiah(row['jumlah'])} sudah tercatat (oleh {row['petugas'] or '-'}). "
+            "Kalau memang setoran lain, centang 'Bukan input ganda' lalu simpan lagi.")
+
+
+def cari_transaksi_mirip(conn, tanggal, jenis, coa_id, donatur_id, penerima_id, jumlah):
+    """Cari transaksi yg kemungkinan besar sama dgn yg mau dicatat. Audit 2026 menemukan
+    donasi tercatat 2x: lewat Koleksi di HP lalu diinput manual lagi (selisih 0-1 hari),
+    dan klik ganda (selisih menit). Aturan sengaja sempit spy setoran rutin mingguan
+    (mis. tiap 7 hari dgn nominal sama) tetap lolos:
+      A. masuk, donatur sama, jenis dana sama, nominal sama, tanggal selisih <= 1 hari;
+      B. jenis+akun+nominal+tanggal+donatur+penerima sama, dicatat <= 15 menit lalu."""
+    sel = ("SELECT t.id, t.tanggal, t.jumlah, u.username AS petugas FROM transaksi t "
+           "LEFT JOIN users u ON u.id=t.user_id WHERE t.jurnal_id IS NULL AND t.jumlah=? ")
+    if jenis == 'masuk' and donatur_id:
+        # jenis dana harus sama: koleksi (4.2.2) vs manual (4.2.2.02) sama-sama tidak
+        # terikat, sedangkan donatur yg bayar zakat & infak terikat sehari tidak tertahan.
+        row = conn.execute(sel + "AND t.jenis='masuk' AND t.donatur_id=? "
+                           "AND ABS(julianday(t.tanggal)-julianday(?))<=1 "
+                           "AND t.jenis_dana IS (SELECT jenis_dana FROM chart_of_accounts WHERE id=?) "
+                           "ORDER BY t.id DESC LIMIT 1",
+                           (jumlah, donatur_id, tanggal, coa_id)).fetchone()
+        if row:
+            return row
+    return conn.execute(sel + "AND t.jenis=? AND t.tanggal=? AND t.coa_id IS ? "
+                        "AND t.donatur_id IS ? AND t.penerima_id IS ? "
+                        "AND t.created_at >= datetime('now','localtime','-15 minutes') "
+                        "ORDER BY t.id DESC LIMIT 1",
+                        (jumlah, jenis, tanggal, int(coa_id) if coa_id else None,
+                         int(donatur_id) if donatur_id else None,
+                         int(penerima_id) if penerima_id else None)).fetchone()
+
+
 def insert_transaksi(conn, tanggal, jenis, coa_id, donatur_id, penerima_id,
                      jumlah, keterangan, user_id, client_uuid=None,
-                     nama_kegiatan=None, lokasi=None, jumlah_mustahik=None, akun_kas_id=None):
+                     nama_kegiatan=None, lokasi=None, jumlah_mustahik=None, akun_kas_id=None,
+                     izinkan_mirip=False):
     """Insert transaksi dengan guard idempotensi client_uuid (anti double-submit).
     nama_kegiatan/lokasi/jumlah_mustahik opsional, dipakai utk penyaluran (keluar)
     spy bisa direkap di Laporan Kegiatan Penyaluran. akun_kas_id = di akun fisik mana
@@ -54,6 +94,10 @@ def insert_transaksi(conn, tanggal, jenis, coa_id, donatur_id, penerima_id,
                                 (client_uuid,)).fetchone()
         if existing:
             return existing['id'], True
+    if not izinkan_mirip:
+        mirip = cari_transaksi_mirip(conn, tanggal, jenis, coa_id, donatur_id, penerima_id, jumlah)
+        if mirip:
+            raise TransaksiMirip(mirip)
     jenis_dana = None
     if coa_id:
         row = conn.execute("SELECT jenis_dana FROM chart_of_accounts WHERE id=?", (coa_id,)).fetchone()
@@ -404,10 +448,17 @@ def get_saldo_awal(conn):
     rows = conn.execute("SELECT jenis_dana, jumlah FROM saldo_awal").fetchall()
     return {r['jenis_dana']: r['jumlah'] for r in rows}
 
+KODE_COA_KOLEKSI = {'kencleng': '4.2.2.02', 'kotak_infaq': '4.2.2.01'}
+
 def auto_transaksi_koleksi(conn, koleksi_id, donatur_id, bulan, sumber, jumlah, tanggal, user_id):
     """Buat transaksi otomatis saat koleksi terkumpul. Akun kas selalu Kas Tunai --
     koleksi kencleng/kotak/tunai berarti dijemput fisik, tdk ada jalur lain."""
-    coa = conn.execute("SELECT id, jenis_dana FROM chart_of_accounts WHERE kode='4.2.2'").fetchone()
+    # Catat ke sub-akun sesuai sumber spy Rekap Sumber Infaq benar (audit 2026: 147
+    # koleksi Jul-Des terlanjur masuk akun induk 4.2.2). Induk hanya fallback.
+    kode = KODE_COA_KOLEKSI.get(sumber, '4.2.2')
+    coa = (conn.execute("SELECT id, jenis_dana FROM chart_of_accounts WHERE kode=? AND aktif=1",
+                        (kode,)).fetchone()
+           or conn.execute("SELECT id, jenis_dana FROM chart_of_accounts WHERE kode='4.2.2'").fetchone())
     keterangan = f"Koleksi {LABEL_SUMBER.get(sumber, sumber)} – {bulan}"
     cur = conn.execute("""
         INSERT INTO transaksi (tanggal,jenis,jenis_dana,coa_id,donatur_id,jumlah,keterangan,user_id,akun_kas_id)
@@ -624,14 +675,20 @@ def tambah_transaksi():
         try: jumlah_mustahik = int(data['jumlah_mustahik'])
         except ValueError: jumlah_mustahik = None
     conn = get_db()
-    trx_id, dup = insert_transaksi(conn, data['tanggal'], data['jenis'],
-        data.get('coa_id') or None, data.get('donatur_id') or None,
-        data.get('penerima_id') or None, jumlah,
-        data.get('keterangan',''), session['user_id'], data.get('client_uuid'),
-        nama_kegiatan=data.get('nama_kegiatan') or None,
-        lokasi=data.get('lokasi') or None,
-        jumlah_mustahik=jumlah_mustahik,
-        akun_kas_id=data.get('akun_kas_id') or None)
+    try:
+        trx_id, dup = insert_transaksi(conn, data['tanggal'], data['jenis'],
+            data.get('coa_id') or None, data.get('donatur_id') or None,
+            data.get('penerima_id') or None, jumlah,
+            data.get('keterangan',''), session['user_id'], data.get('client_uuid'),
+            nama_kegiatan=data.get('nama_kegiatan') or None,
+            lokasi=data.get('lokasi') or None,
+            jumlah_mustahik=jumlah_mustahik,
+            akun_kas_id=data.get('akun_kas_id') or None,
+            izinkan_mirip=bool(data.get('bukan_ganda')))
+    except TransaksiMirip as e:
+        conn.close()
+        flash(str(e), 'danger')
+        return redirect(url_for('admin_transaksi'))
     conn.commit(); conn.close()
     if dup:
         flash('Transaksi ini sudah tercatat sebelumnya — tidak dicatat ganda.', 'warning')
@@ -668,11 +725,50 @@ def admin_transaksi_kirim_notif(id):
 @app.route('/admin/transaksi/hapus/<int:id>', methods=['POST'])
 @admin_required
 def hapus_transaksi(id):
+    alasan = (request.form.get('alasan') or '').strip()
     conn = get_db()
+    row = conn.execute("SELECT * FROM transaksi WHERE id=?", (id,)).fetchone()
+    if not row:
+        conn.close(); flash('Transaksi tidak ditemukan.', 'danger')
+        return redirect(url_for('admin_transaksi'))
+    bulan = (row['tanggal'] or '')[:7]
+    if row['jurnal_id']:
+        conn.close()
+        flash('Transaksi ini bagian dari jurnal — hapus lewat menu Jurnal supaya kedua sisinya ikut terhapus.', 'danger')
+        return redirect(url_for('admin_transaksi', bulan=bulan))
+    if not alasan:
+        conn.close(); flash('Alasan penghapusan wajib diisi.', 'danger')
+        return redirect(url_for('admin_transaksi', bulan=bulan))
+    catat_log_hapus(conn, 'transaksi', row, alasan)
     conn.execute("DELETE FROM transaksi WHERE id=?", (id,))
+    if row['jenis'] == 'masuk' and row['donatur_id']:
+        reset_koleksi_setelah_hapus(conn, row['donatur_id'], row['tanggal'])
     conn.commit(); conn.close()
-    flash('Transaksi dihapus.', 'warning')
-    return redirect(url_for('admin_transaksi'))
+    flash('Transaksi dihapus (tercatat di log penghapusan).', 'warning')
+    return redirect(url_for('admin_transaksi', bulan=bulan))
+
+
+def catat_log_hapus(conn, tabel, row, alasan):
+    """Simpan salinan baris yg dihapus + alasan + siapa + kapan. Audit 2026: 198 transaksi
+    hilang tanpa jejak krn hapus permanen tanpa log."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS log_hapus (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, tabel TEXT NOT NULL, data_id INTEGER,
+        data_json TEXT NOT NULL, alasan TEXT, user_id INTEGER REFERENCES users(id),
+        dihapus_at TEXT DEFAULT (datetime('now','localtime')))""")
+    conn.execute("INSERT INTO log_hapus (tabel, data_id, data_json, alasan, user_id) VALUES (?,?,?,?,?)",
+                 (tabel, row['id'], json.dumps(dict(row), ensure_ascii=False), alasan,
+                  session.get('user_id')))
+
+
+def reset_koleksi_setelah_hapus(conn, donatur_id, tanggal):
+    """Jadwal koleksi bulan itu harus ikut transaksi yg tersisa: hitung ulang kalau
+    masih ada setoran lain, kembalikan ke 'terjadwal' kalau sudah tidak ada. Tanpa ini
+    jadwal tetap 'terkumpul' menunjuk transaksi yg sudah hilang (audit 2026: 9 jadwal)."""
+    if not sync_koleksi_dari_transaksi(conn, donatur_id, tanggal):
+        conn.execute("""UPDATE koleksi_bulanan SET status='terjadwal', jumlah=NULL,
+                        tanggal_koleksi=NULL, transaksi_id=NULL
+                        WHERE donatur_id=? AND bulan=? AND status='terkumpul'""",
+                     (donatur_id, str(tanggal)[:7]))
 
 # ── Admin Laporan ─────────────────────────────────────────────────────────────
 
@@ -2795,11 +2891,13 @@ def kelompok_bulanan_simpan(id, bulan):
                 trx_id, _ = insert_transaksi(
                     conn, tanggal, 'keluar', kelompok['coa_id'], None, b['penerima_id'], jumlah,
                     f"Penyaluran {kelompok['nama']} – {format_bulan(bulan)}", session['user_id'],
+                    izinkan_mirip=True,
                 )
         else:
             trx_id, _ = insert_transaksi(
                 conn, tanggal, 'keluar', kelompok['coa_id'], None, b['penerima_id'], jumlah,
                 f"Penyaluran {kelompok['nama']} – {format_bulan(bulan)}", session['user_id'],
+                izinkan_mirip=True,
             )
         conn.execute("""UPDATE kelompok_penyaluran_bulanan
             SET jumlah=?, token=?, status='tersalur', transaksi_id=? WHERE id=?""",
@@ -3270,7 +3368,34 @@ def admin_jurnal_tambah():
     no_bukti = data.get('no_bukti', '').strip()
     client_uuid = data.get('client_uuid') or None
 
+    if not keterangan.strip():
+        flash('Keterangan jurnal wajib diisi (alasan pemindahan dana).', 'danger')
+        return redirect(url_for('admin_jurnal'))
+
     conn = get_db()
+    # Jurnal di sistem ini = pemindahan dana: sisi debit dicatat sbg PENERIMAAN dana
+    # tujuan, sisi kredit sbg PENGELUARAN dana asal. Audit 2026 menemukan jurnal yg
+    # mengkredit akun penerimaan (4.2.2) & yg memindahkan dana infak terikat ke program
+    # lain -- keduanya memalsukan laporan penerimaan/penyaluran. Tolak pola itu.
+    akun = {r['id']: r for r in conn.execute(
+        "SELECT id, kode, nama, kelompok, jenis_dana FROM chart_of_accounts WHERE id IN (?,?)",
+        (debit_coa_id, kredit_coa_id))}
+    d, k = akun.get(debit_coa_id), akun.get(kredit_coa_id)
+    pesan = None
+    if not d or not k:
+        pesan = 'Akun debit/kredit tidak ditemukan.'
+    elif d['kelompok'] != 'penerimaan':
+        pesan = f"Akun debit harus akun penerimaan dana tujuan (4.x), bukan {d['kode']} {d['nama']}."
+    elif k['kelompok'] != 'penyaluran_beban':
+        pesan = (f"Akun kredit harus akun penyaluran/hibah (5.x, mis. 5.2.8 Hibah ke Dana Lain), "
+                 f"bukan {k['kode']} {k['nama']}.")
+    elif k['jenis_dana'] == 'infak_terikat':
+        pesan = (f"Dana infak terikat ({k['nama']}) tidak boleh dipindah ke program lain — "
+                 "itu amanah donatur. Tutup kekurangan dari infak tidak terikat (5.2.8).")
+    if pesan:
+        conn.close(); flash(pesan, 'danger')
+        return redirect(url_for('admin_jurnal'))
+
     if client_uuid:
         existing = conn.execute("SELECT id FROM jurnal WHERE client_uuid=?", (client_uuid,)).fetchone()
         if existing:
@@ -3309,7 +3434,16 @@ def admin_jurnal_tambah():
 @app.route('/admin/jurnal/hapus/<int:id>', methods=['POST'])
 @admin_required
 def admin_jurnal_hapus(id):
+    alasan = (request.form.get('alasan') or '').strip()
+    if not alasan:
+        flash('Alasan penghapusan wajib diisi.', 'danger')
+        return redirect(url_for('admin_jurnal'))
     conn = get_db()
+    jr = conn.execute("SELECT * FROM jurnal WHERE id=?", (id,)).fetchone()
+    if jr:
+        catat_log_hapus(conn, 'jurnal', jr, alasan)
+    for leg in conn.execute("SELECT * FROM transaksi WHERE jurnal_id=?", (id,)).fetchall():
+        catat_log_hapus(conn, 'transaksi', leg, alasan)
     conn.execute("DELETE FROM transaksi WHERE jurnal_id=?", (id,))
     conn.execute("DELETE FROM jurnal WHERE id=?", (id,))
     conn.commit(); conn.close()
@@ -4209,14 +4343,19 @@ def marketing_catat():
         if data.get('jumlah_mustahik'):
             try: jumlah_mustahik = int(data['jumlah_mustahik'])
             except ValueError: jumlah_mustahik = None
-        trx_id, dup = insert_transaksi(conn, data['tanggal'], data['jenis'],
-            data.get('coa_id') or None, data.get('donatur_id') or None,
-            data.get('penerima_id') or None, jumlah,
-            data.get('keterangan',''), session['user_id'], data.get('client_uuid'),
-            nama_kegiatan=data.get('nama_kegiatan') or None,
-            lokasi=data.get('lokasi') or None,
-            jumlah_mustahik=jumlah_mustahik,
-            akun_kas_id=data.get('akun_kas_id') or None)
+        try:
+            trx_id, dup = insert_transaksi(conn, data['tanggal'], data['jenis'],
+                data.get('coa_id') or None, data.get('donatur_id') or None,
+                data.get('penerima_id') or None, jumlah,
+                data.get('keterangan',''), session['user_id'], data.get('client_uuid'),
+                nama_kegiatan=data.get('nama_kegiatan') or None,
+                lokasi=data.get('lokasi') or None,
+                jumlah_mustahik=jumlah_mustahik,
+                akun_kas_id=data.get('akun_kas_id') or None,
+                izinkan_mirip=bool(data.get('bukan_ganda')))
+        except TransaksiMirip as e:
+            conn.close(); flash(str(e), 'danger')
+            return redirect(url_for('marketing_catat'))
         conn.commit(); conn.close()
         if dup:
             flash('Transaksi ini sudah tercatat sebelumnya — tidak dicatat ganda.', 'warning')
@@ -4439,16 +4578,21 @@ def api_marketing_transaksi():
         try: jumlah_mustahik = int(data['jumlah_mustahik'])
         except (TypeError, ValueError): jumlah_mustahik = None
     conn = get_db()
-    trx_id, dup = insert_transaksi(conn,
-        data.get('tanggal') or date.today().isoformat(),
-        data['jenis'], data.get('coa_id') or None,
-        data.get('donatur_id') or None, data.get('penerima_id') or None,
-        jumlah, data.get('keterangan',''), session['user_id'],
-        data.get('client_uuid'),
-        nama_kegiatan=data.get('nama_kegiatan') or None,
-        lokasi=data.get('lokasi') or None,
-        jumlah_mustahik=jumlah_mustahik,
-        akun_kas_id=data.get('akun_kas_id') or None)
+    try:
+        trx_id, dup = insert_transaksi(conn,
+            data.get('tanggal') or date.today().isoformat(),
+            data['jenis'], data.get('coa_id') or None,
+            data.get('donatur_id') or None, data.get('penerima_id') or None,
+            jumlah, data.get('keterangan',''), session['user_id'],
+            data.get('client_uuid'),
+            nama_kegiatan=data.get('nama_kegiatan') or None,
+            lokasi=data.get('lokasi') or None,
+            jumlah_mustahik=jumlah_mustahik,
+            akun_kas_id=data.get('akun_kas_id') or None,
+            izinkan_mirip=bool(data.get('bukan_ganda')))
+    except TransaksiMirip as e:
+        conn.close()
+        return jsonify({'status': 'mirip', 'message': str(e)}), 409
     conn.commit(); conn.close()
     msg = ('Transaksi ini sudah tercatat sebelumnya — tidak dicatat ganda.'
            if dup else 'Transaksi berhasil dicatat.')
@@ -4488,16 +4632,26 @@ def api_marketing_sync():
                     try: jumlah_mustahik = int(body['jumlah_mustahik'])
                     except (TypeError, ValueError): jumlah_mustahik = None
                 conn = get_db()
-                trx_id, dup = insert_transaksi(conn,
-                    body.get('tanggal') or date.today().isoformat(),
-                    body['jenis'], body.get('coa_id') or None,
-                    body.get('donatur_id') or None, body.get('penerima_id') or None,
-                    jumlah, body.get('keterangan',''), session['user_id'],
-                    body.get('client_uuid'),
-                    nama_kegiatan=body.get('nama_kegiatan') or None,
-                    lokasi=body.get('lokasi') or None,
-                    jumlah_mustahik=jumlah_mustahik,
-                    akun_kas_id=body.get('akun_kas_id') or None)
+                try:
+                    trx_id, dup = insert_transaksi(conn,
+                        body.get('tanggal') or date.today().isoformat(),
+                        body['jenis'], body.get('coa_id') or None,
+                        body.get('donatur_id') or None, body.get('penerima_id') or None,
+                        jumlah, body.get('keterangan',''), session['user_id'],
+                        body.get('client_uuid'),
+                        nama_kegiatan=body.get('nama_kegiatan') or None,
+                        lokasi=body.get('lokasi') or None,
+                        jumlah_mustahik=jumlah_mustahik,
+                        akun_kas_id=body.get('akun_kas_id') or None,
+                        izinkan_mirip=bool(body.get('bukan_ganda')))
+                except TransaksiMirip as e:
+                    # Antrian offline tak bisa minta konfirmasi; status 'conflict'
+                    # membuat HP membuang item & menampilkan pesannya (offline-store.js).
+                    conn.close()
+                    results.append({'id': item.get('id'), 'status': 'error',
+                                    'response': {'status': 'conflict',
+                                                 'message': 'Data offline TIDAK disimpan. ' + str(e)}})
+                    continue
                 conn.commit(); conn.close()
                 results.append({'id': item.get('id'), 'status': 'ok',
                                 'transaksi_id': trx_id, 'duplicate': dup})
