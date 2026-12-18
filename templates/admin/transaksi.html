@@ -27,6 +27,10 @@
         <input type="checkbox" class="form-check-input" id="perluKegiatan" name="perlu_kegiatan" value="1" {% if perlu_kegiatan %}checked{% endif %}>
         <label class="form-check-label small" for="perluKegiatan">Belum ada info kegiatan</label>
       </div>
+      <div class="form-check d-flex align-items-center gap-1 ms-1">
+        <input type="checkbox" class="form-check-input" id="perluFoto" name="perlu_foto" value="1" {% if perlu_foto %}checked{% endif %}>
+        <label class="form-check-label small" for="perluFoto">Belum berdokumentasi</label>
+      </div>
       <button class="btn btn-sm btn-primary">Filter</button>
     </form>
   </div>
@@ -103,6 +107,15 @@
                       data-mustahik="{{ t.jumlah_mustahik or '' }}">
                 <i class="bi bi-plus-circle"></i> Isi info kegiatan
               </button>
+              {% endif %}
+              {% if t.kegiatan_id %}
+              <a href="{{ url_for('admin_kegiatan_detail', id=t.kegiatan_id) }}" class="d-inline-block small text-success mt-1">
+                <i class="bi bi-camera-fill"></i> Lihat dokumentasi
+              </a>
+              {% else %}
+              <form method="POST" action="{{ url_for('admin_kegiatan_dari_transaksi', tid=t.id) }}" class="mt-1">
+                <button class="btn btn-link p-0 small text-warning-emphasis"><i class="bi bi-camera"></i> Belum berdokumentasi — unggah</button>
+              </form>
               {% endif %}
             {% endif %}
           </td>

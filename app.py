@@ -534,11 +534,13 @@ MUSTAHIK_RE = re.compile(r'\((\d+)\s*mustahik\)', re.IGNORECASE)
 @admin_required
 def admin_transaksi():
     conn = get_db()
+    _pastikan_kegiatan(conn)
     bulan = request.args.get('bulan', get_tanggal_kerja()[:7])
     jenis = request.args.get('jenis', '')
     jenis_dana = request.args.get('jenis_dana', '')
     perlu_lengkap = request.args.get('perlu_lengkap', '')
     perlu_kegiatan = request.args.get('perlu_kegiatan', '')
+    perlu_foto = request.args.get('perlu_foto', '')
     query = '''
         SELECT t.*, c.nama as coa_nama, c.kode as coa_kode, c.jenis_dana,
                d.nama as donatur_nama, p.nama as penerima_nama, u.nama as petugas,
@@ -561,6 +563,9 @@ def admin_transaksi():
         # Penyaluran yg belum punya nama kegiatan — inilah yg absen dari
         # Laporan Kegiatan Penyaluran. Jurnal umum (transfer antar dana) dikecualikan.
         query += " AND t.jenis='keluar' AND t.nama_kegiatan IS NULL AND t.jurnal_id IS NULL"
+    if perlu_foto:
+        # Kebijakan Des 2026: setiap penyaluran (semua nominal) wajib berdokumentasi.
+        query += " AND t.jenis='keluar' AND t.kegiatan_id IS NULL AND t.jurnal_id IS NULL"
     query += ' ORDER BY t.tanggal DESC, t.created_at DESC'
     transaksi   = conn.execute(query, params).fetchall()
     tebakan_mustahik = {}
@@ -581,7 +586,7 @@ def admin_transaksi():
         akun_kas_list=akun_kas_list,
         coa_parents=coa_parents, donatur_list=donatur_list, penerima_list=penerima_list,
         bulan=bulan, jenis=jenis, jenis_dana=jenis_dana, perlu_lengkap=perlu_lengkap,
-        perlu_kegiatan=perlu_kegiatan, tebakan_mustahik=tebakan_mustahik)
+        perlu_kegiatan=perlu_kegiatan, perlu_foto=perlu_foto, tebakan_mustahik=tebakan_mustahik)
 
 @app.route('/admin/transaksi/<int:id>/mustahik', methods=['POST'])
 @admin_required
@@ -3679,6 +3684,448 @@ def admin_jurnal_hapus(id):
     conn.commit(); conn.close()
     flash('Jurnal dan transaksi terkait dihapus.', 'warning')
     return redirect(url_for('admin_jurnal'))
+
+# ── Dokumentasi Kegiatan ─────────────────────────────────────────────────────
+# Arsip foto/dokumen/video setiap kegiatan (sejak 2012), terhubung ke transaksi
+# penyaluran. Rencana: docs/RENCANA_ARSIP_DOKUMENTASI_KEGIATAN.md. Berkas disimpan di
+# data/dokumentasi (BUKAN static) dan hanya disajikan lewat rute yg dicek login:
+# foto mustahik = data pribadi, publikasi hanya bila ditandai ada izin.
+
+FOTO_EXT = {'.jpg', '.jpeg', '.png', '.webp'}
+FOTO_MAKS_MB = DOKUMEN_MAKS_MB = 19   # nginx maal: client_max_body_size 20M
+FOTO_SISI, MINI_SISI = 1600, 320
+
+
+def _dok_dir():
+    return os.path.join(os.path.dirname(DB_PATH) or '.', 'dokumentasi')
+
+
+def _pastikan_kegiatan(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS kegiatan (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, tanggal TEXT NOT NULL, tanggal_selesai TEXT,
+        nama TEXT NOT NULL, deskripsi TEXT, program_key TEXT, lokasi TEXT, jumlah_mustahik INTEGER,
+        sumber TEXT NOT NULL DEFAULT 'aplikasi' CHECK(sumber IN ('aplikasi','arsip')),
+        dibuat_oleh INTEGER REFERENCES users(id),
+        dibuat_at TEXT DEFAULT (datetime('now','localtime')))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS kegiatan_berkas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kegiatan_id INTEGER NOT NULL REFERENCES kegiatan(id),
+        jenis TEXT NOT NULL CHECK(jenis IN ('foto','dokumen','video_link')),
+        nama_berkas TEXT, path TEXT, ukuran INTEGER, sha256 TEXT, url TEXT, keterangan TEXT,
+        sampul INTEGER NOT NULL DEFAULT 0, izin_publikasi INTEGER NOT NULL DEFAULT 0,
+        diunggah_oleh INTEGER REFERENCES users(id),
+        diunggah_at TEXT DEFAULT (datetime('now','localtime')))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kegiatan_berkas_keg ON kegiatan_berkas(kegiatan_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kegiatan_berkas_sha ON kegiatan_berkas(sha256)")
+    if 'kegiatan_id' not in {r[1] for r in conn.execute("PRAGMA table_info(transaksi)")}:
+        conn.execute("ALTER TABLE transaksi ADD COLUMN kegiatan_id INTEGER REFERENCES kegiatan(id)")
+
+
+def _program_key_coa(conn, coa_id):
+    for key, p in _program_registry(conn).items():
+        if coa_id in p['coa_ids']:
+            return key
+    return None
+
+
+def _form_kegiatan(f):
+    """Validasi form kegiatan -> (dict nilai, pesan galat atau None)."""
+    v = {k: (f.get(k) or '').strip() or None for k in
+         ('tanggal', 'tanggal_selesai', 'nama', 'deskripsi', 'program_key', 'lokasi')}
+    try:
+        v['jumlah_mustahik'] = int(f['jumlah_mustahik']) if f.get('jumlah_mustahik') else None
+    except ValueError:
+        v['jumlah_mustahik'] = None
+    tgl_ok = lambda s: s and re.fullmatch(r'\d{4}-\d{2}-\d{2}', s) and '2000-01-01' <= s <= '2100-12-31'
+    if not tgl_ok(v['tanggal']):
+        return v, 'Tanggal kegiatan tidak valid.'
+    if v['tanggal_selesai'] and (not tgl_ok(v['tanggal_selesai']) or v['tanggal_selesai'] < v['tanggal']):
+        return v, 'Tanggal selesai tidak valid (harus sesudah tanggal mulai).'
+    if not v['nama']:
+        return v, 'Nama kegiatan wajib diisi.'
+    return v, None
+
+
+def _pilihan_program(conn):
+    reg = _program_registry(conn)
+    return sorted(((k, p['label'] + (f" [{p['code']}]" if p['code'] else ''), p['jenis_dana'] or '')
+                   for k, p in reg.items()), key=lambda x: (x[2], x[1]))
+
+
+@app.route('/admin/kegiatan')
+@admin_required
+def admin_kegiatan():
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    tahun, program, q = (request.args.get(k, '').strip() for k in ('tahun', 'program', 'q'))
+    sql = """SELECT k.*,
+        (SELECT COUNT(*) FROM kegiatan_berkas b WHERE b.kegiatan_id=k.id AND b.jenis='foto') AS n_foto,
+        (SELECT COUNT(*) FROM kegiatan_berkas b WHERE b.kegiatan_id=k.id AND b.jenis!='foto') AS n_lain,
+        (SELECT id FROM kegiatan_berkas b WHERE b.kegiatan_id=k.id AND b.jenis='foto'
+            ORDER BY b.sampul DESC, b.id LIMIT 1) AS sampul_id,
+        (SELECT COALESCE(SUM(jumlah),0) FROM transaksi t WHERE t.kegiatan_id=k.id) AS total_dana
+        FROM kegiatan k WHERE 1=1"""
+    p = []
+    if re.fullmatch(r'\d{4}', tahun):
+        sql += " AND strftime('%Y', k.tanggal)=?"; p.append(tahun)
+    if program:
+        sql += " AND k.program_key=?"; p.append(program)
+    if q:
+        sql += " AND (k.nama LIKE ? OR k.lokasi LIKE ? OR k.deskripsi LIKE ?)"; p += [f'%{q}%'] * 3
+    kegiatan = conn.execute(sql + " ORDER BY k.tanggal DESC, k.id DESC", p).fetchall()
+    daftar_tahun = [r[0] for r in conn.execute(
+        "SELECT DISTINCT strftime('%Y', tanggal) FROM kegiatan ORDER BY 1 DESC")]
+    belum = conn.execute("""SELECT COUNT(*), COALESCE(SUM(jumlah),0) FROM transaksi
+        WHERE jenis='keluar' AND jurnal_id IS NULL AND kegiatan_id IS NULL""").fetchone()
+    programs = _pilihan_program(conn)
+    conn.close()
+    return render_template('admin/kegiatan.html', kegiatan=kegiatan, daftar_tahun=daftar_tahun,
+                           programs=programs, label_program=dict((k, l) for k, l, _ in programs),
+                           tahun=tahun, program=program, q=q, belum=belum)
+
+
+@app.route('/admin/kegiatan/baru')
+@app.route('/admin/kegiatan/<int:id>/ubah')
+@admin_required
+def admin_kegiatan_form(id=None):
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    keg = conn.execute("SELECT * FROM kegiatan WHERE id=?", (id,)).fetchone() if id else None
+    programs = _pilihan_program(conn)
+    conn.close()
+    if id and not keg:
+        flash('Kegiatan tidak ditemukan.', 'danger')
+        return redirect(url_for('admin_kegiatan'))
+    return render_template('admin/kegiatan_form.html', keg=keg, programs=programs)
+
+
+@app.route('/admin/kegiatan/simpan', methods=['POST'])
+@admin_required
+def admin_kegiatan_simpan():
+    v, pesan = _form_kegiatan(request.form)
+    kid = request.form.get('id', type=int)
+    if pesan:
+        flash(pesan, 'danger')
+        return redirect(url_for('admin_kegiatan_form', id=kid) if kid else url_for('admin_kegiatan_form'))
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    kolom = ('tanggal', 'tanggal_selesai', 'nama', 'deskripsi', 'program_key', 'lokasi', 'jumlah_mustahik')
+    if kid:
+        conn.execute(f"UPDATE kegiatan SET {', '.join(k + '=?' for k in kolom)} WHERE id=?",
+                     [v[k] for k in kolom] + [kid])
+        flash('Kegiatan diperbarui.', 'success')
+    else:
+        kid = conn.execute(f"INSERT INTO kegiatan ({', '.join(kolom)}, dibuat_oleh) VALUES ({','.join('?' * (len(kolom) + 1))})",
+                           [v[k] for k in kolom] + [session['user_id']]).lastrowid
+        flash('Kegiatan dibuat. Sekarang unggah foto & dokumennya.', 'success')
+    conn.commit(); conn.close()
+    return redirect(url_for('admin_kegiatan_detail', id=kid))
+
+
+@app.route('/admin/kegiatan/dari-transaksi/<int:tid>', methods=['POST'])
+@admin_required
+def admin_kegiatan_dari_transaksi(tid):
+    """Buat dokumentasi langsung dari baris penyaluran. Penyaluran lain di tanggal &
+    nama kegiatan yg sama yg sudah punya dokumentasi -> ikut ke kegiatan itu."""
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    t = conn.execute("SELECT * FROM transaksi WHERE id=? AND jenis='keluar' AND jurnal_id IS NULL", (tid,)).fetchone()
+    if not t:
+        conn.close(); flash('Transaksi penyaluran tidak ditemukan.', 'danger')
+        return redirect(url_for('admin_transaksi'))
+    if t['kegiatan_id']:
+        conn.close()
+        return redirect(url_for('admin_kegiatan_detail', id=t['kegiatan_id']))
+    kid = None
+    if t['nama_kegiatan']:
+        r = conn.execute("""SELECT kegiatan_id FROM transaksi WHERE kegiatan_id IS NOT NULL
+                            AND tanggal=? AND nama_kegiatan=? LIMIT 1""", (t['tanggal'], t['nama_kegiatan'])).fetchone()
+        kid = r['kegiatan_id'] if r else None
+    if not kid:
+        penerima = conn.execute("SELECT nama FROM penerima_manfaat WHERE id=?", (t['penerima_id'],)).fetchone()
+        nama = t['nama_kegiatan'] or t['keterangan'] or (f"Penyaluran kepada {penerima['nama']}" if penerima else 'Penyaluran')
+        kid = conn.execute("""INSERT INTO kegiatan (tanggal, nama, program_key, lokasi, jumlah_mustahik, dibuat_oleh)
+                              VALUES (?,?,?,?,?,?)""",
+                           (t['tanggal'], nama, _program_key_coa(conn, t['coa_id']), t['lokasi'],
+                            t['jumlah_mustahik'], session['user_id'])).lastrowid
+    conn.execute("UPDATE transaksi SET kegiatan_id=? WHERE id=?", (kid, tid))
+    conn.commit(); conn.close()
+    flash('Penyaluran ditautkan ke kegiatan. Unggah foto & dokumennya di sini.', 'success')
+    return redirect(url_for('admin_kegiatan_detail', id=kid))
+
+
+@app.route('/admin/kegiatan/<int:id>')
+@admin_required
+def admin_kegiatan_detail(id):
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    keg = conn.execute("""SELECT k.*, u.nama AS pembuat FROM kegiatan k
+                          LEFT JOIN users u ON u.id=k.dibuat_oleh WHERE k.id=?""", (id,)).fetchone()
+    if not keg:
+        conn.close(); flash('Kegiatan tidak ditemukan.', 'danger')
+        return redirect(url_for('admin_kegiatan'))
+    berkas = conn.execute("""SELECT b.*, u.nama AS pengunggah FROM kegiatan_berkas b
+                             LEFT JOIN users u ON u.id=b.diunggah_oleh
+                             WHERE b.kegiatan_id=? ORDER BY b.jenis, b.sampul DESC, b.id""", (id,)).fetchall()
+    sql_trx = """SELECT t.id, t.tanggal, t.jumlah, t.keterangan, t.nama_kegiatan, c.kode, c.nama AS coa_nama,
+                        p.nama AS penerima FROM transaksi t JOIN chart_of_accounts c ON c.id=t.coa_id
+                 LEFT JOIN penerima_manfaat p ON p.id=t.penerima_id """
+    transaksi = conn.execute(sql_trx + "WHERE t.kegiatan_id=? ORDER BY t.tanggal, t.id", (id,)).fetchall()
+    kandidat = conn.execute(sql_trx + """WHERE t.jenis='keluar' AND t.jurnal_id IS NULL AND t.kegiatan_id IS NULL
+        AND t.tanggal BETWEEN date(?, '-31 day') AND date(?, '+31 day')
+        ORDER BY abs(julianday(t.tanggal)-julianday(?)), t.id LIMIT 60""",
+        (keg['tanggal'], keg['tanggal_selesai'] or keg['tanggal'], keg['tanggal'])).fetchall()
+    label_program = dict((k, l) for k, l, _ in _pilihan_program(conn))
+    conn.close()
+    return render_template('admin/kegiatan_detail.html', keg=keg, berkas=berkas, transaksi=transaksi,
+                           kandidat=kandidat, label_program=label_program,
+                           foto_maks=FOTO_MAKS_MB, dokumen_maks=DOKUMEN_MAKS_MB)
+
+
+def _simpan_berkas_kegiatan(conn, kegiatan_id, tanggal, nama_asli, isi, user_id, keterangan=None):
+    """Validasi + simpan 1 unggahan. Foto dikecilkan (sisi terpanjang 1600 px, JPEG 80)
+    + gambar mini 320 px; PDF disimpan apa adanya. Berkas yg sama persis (sha256) di
+    kegiatan mana pun ditolak. Return (berkas_id, None) atau (None, pesan galat)."""
+    ext = os.path.splitext(nama_asli or '')[1].lower()
+    if ext in FOTO_EXT:
+        jenis, maks = 'foto', FOTO_MAKS_MB
+    elif ext == '.pdf':
+        jenis, maks = 'dokumen', DOKUMEN_MAKS_MB
+    else:
+        return None, f'{nama_asli}: jenis berkas tidak didukung (hanya JPG, PNG, WebP, PDF).'
+    if not isi:
+        return None, f'{nama_asli}: berkas kosong.'
+    if len(isi) > maks * 1024 * 1024:
+        return None, f'{nama_asli}: terlalu besar (maks. {maks} MB).'
+    sha = hashlib.sha256(isi).hexdigest()
+    ada = conn.execute("""SELECT k.id, k.nama, k.tanggal FROM kegiatan_berkas b JOIN kegiatan k ON k.id=b.kegiatan_id
+                          WHERE b.sha256=?""", (sha,)).fetchone()
+    if ada:
+        return None, f"{nama_asli}: sudah pernah diunggah di kegiatan \"{ada['nama']}\" ({ada['tanggal']})."
+    rel_dir = os.path.join(tanggal[:4], str(kegiatan_id))
+    os.makedirs(os.path.join(_dok_dir(), rel_dir), exist_ok=True)
+    dasar = uuid_mod.uuid4().hex
+    if jenis == 'foto':
+        from PIL import Image, ImageOps, UnidentifiedImageError
+        try:
+            img = Image.open(io.BytesIO(isi))
+            img = ImageOps.exif_transpose(img).convert('RGB')
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+            return None, f'{nama_asli}: bukan gambar yang valid.'
+        rel = os.path.join(rel_dir, dasar + '.jpg')
+        img.thumbnail((FOTO_SISI, FOTO_SISI))
+        img.save(os.path.join(_dok_dir(), rel), 'JPEG', quality=80, optimize=True)
+        img.thumbnail((MINI_SISI, MINI_SISI))
+        img.save(os.path.join(_dok_dir(), rel_dir, dasar + '_m.jpg'), 'JPEG', quality=75)
+    else:
+        if not isi.startswith(b'%PDF-'):
+            return None, f'{nama_asli}: bukan PDF yang valid.'
+        rel = os.path.join(rel_dir, dasar + '.pdf')
+        with open(os.path.join(_dok_dir(), rel), 'wb') as fh:
+            fh.write(isi)
+    ukuran = os.path.getsize(os.path.join(_dok_dir(), rel))
+    sampul = 1 if jenis == 'foto' and not conn.execute(
+        "SELECT 1 FROM kegiatan_berkas WHERE kegiatan_id=? AND jenis='foto'", (kegiatan_id,)).fetchone() else 0
+    bid = conn.execute("""INSERT INTO kegiatan_berkas (kegiatan_id, jenis, nama_berkas, path, ukuran, sha256,
+                          keterangan, sampul, diunggah_oleh) VALUES (?,?,?,?,?,?,?,?,?)""",
+                       (kegiatan_id, jenis, os.path.basename(nama_asli), rel.replace(os.sep, '/'), ukuran, sha,
+                        keterangan, sampul, user_id)).lastrowid
+    return bid, None
+
+
+@app.route('/admin/kegiatan/<int:id>/unggah', methods=['POST'])
+@admin_required
+def admin_kegiatan_unggah(id):
+    """Satu berkas per permintaan (halaman mengirim satu per satu), supaya unggahan
+    puluhan foto tidak melewati batas ukuran permintaan Cloudflare/gunicorn."""
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    keg = conn.execute("SELECT id, tanggal FROM kegiatan WHERE id=?", (id,)).fetchone()
+    f = request.files.get('berkas')
+    if not keg or not f:
+        conn.close()
+        return jsonify(ok=False, pesan='Kegiatan atau berkas tidak ditemukan.'), 400
+    bid, pesan = _simpan_berkas_kegiatan(conn, id, keg['tanggal'], f.filename, f.read(), session['user_id'])
+    conn.commit(); conn.close()
+    return jsonify(ok=bool(bid), id=bid, pesan=pesan or f'{f.filename}: tersimpan.'), (200 if bid else 400)
+
+
+@app.route('/admin/kegiatan/<int:id>/video', methods=['POST'])
+@admin_required
+def admin_kegiatan_video(id):
+    url = (request.form.get('url') or '').strip()
+    if not re.fullmatch(r'https?://\S+', url):
+        flash('Tautan video harus diawali http:// atau https://', 'danger')
+    else:
+        conn = get_db()
+        _pastikan_kegiatan(conn)
+        conn.execute("""INSERT INTO kegiatan_berkas (kegiatan_id, jenis, url, keterangan, diunggah_oleh)
+                        VALUES (?,?,?,?,?)""",
+                     (id, 'video_link', url, (request.form.get('keterangan') or '').strip() or None, session['user_id']))
+        conn.commit(); conn.close()
+        flash('Tautan video ditambahkan.', 'success')
+    return redirect(url_for('admin_kegiatan_detail', id=id))
+
+
+@app.route('/admin/kegiatan/berkas/<int:bid>/ubah', methods=['POST'])
+@admin_required
+def admin_kegiatan_berkas_ubah(bid):
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    b = conn.execute("SELECT * FROM kegiatan_berkas WHERE id=?", (bid,)).fetchone()
+    if not b:
+        conn.close(); flash('Berkas tidak ditemukan.', 'danger')
+        return redirect(url_for('admin_kegiatan'))
+    if request.form.get('sampul') and b['jenis'] == 'foto':
+        conn.execute("UPDATE kegiatan_berkas SET sampul=(id=?) WHERE kegiatan_id=? AND jenis='foto'",
+                     (bid, b['kegiatan_id']))
+    else:
+        conn.execute("UPDATE kegiatan_berkas SET keterangan=?, izin_publikasi=? WHERE id=?",
+                     ((request.form.get('keterangan') or '').strip() or None,
+                      1 if request.form.get('izin_publikasi') else 0, bid))
+    conn.commit(); conn.close()
+    return redirect(url_for('admin_kegiatan_detail', id=b['kegiatan_id']) + f'#berkas-{bid}')
+
+
+def _buang_berkas(rel):
+    """Pindahkan berkas (dan gambar mininya) ke data/dokumentasi/_terhapus -- tidak
+    langsung dibuang, supaya penghapusan keliru masih bisa dipulihkan."""
+    for r in (rel, re.sub(r'\.jpg$', '_m.jpg', rel) if rel.endswith('.jpg') else None):
+        if not r:
+            continue
+        asal = os.path.join(_dok_dir(), r)
+        if os.path.exists(asal):
+            tujuan = os.path.join(_dok_dir(), '_terhapus', r)
+            os.makedirs(os.path.dirname(tujuan), exist_ok=True)
+            shutil.move(asal, tujuan)
+
+
+@app.route('/admin/kegiatan/berkas/<int:bid>/hapus', methods=['POST'])
+@admin_required
+def admin_kegiatan_berkas_hapus(bid):
+    alasan = (request.form.get('alasan') or '').strip()
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    b = conn.execute("SELECT * FROM kegiatan_berkas WHERE id=?", (bid,)).fetchone()
+    if not b:
+        conn.close(); flash('Berkas tidak ditemukan.', 'danger')
+        return redirect(url_for('admin_kegiatan'))
+    if not alasan:
+        conn.close(); flash('Alasan penghapusan wajib diisi.', 'danger')
+        return redirect(url_for('admin_kegiatan_detail', id=b['kegiatan_id']))
+    catat_log_hapus(conn, 'kegiatan_berkas', b, alasan)
+    conn.execute("DELETE FROM kegiatan_berkas WHERE id=?", (bid,))
+    if b['sampul']:
+        conn.execute("""UPDATE kegiatan_berkas SET sampul=1 WHERE id=(SELECT id FROM kegiatan_berkas
+                        WHERE kegiatan_id=? AND jenis='foto' ORDER BY id LIMIT 1)""", (b['kegiatan_id'],))
+    conn.commit(); conn.close()
+    if b['path']:
+        _buang_berkas(b['path'])
+    flash('Berkas dihapus (tercatat di log penghapusan).', 'warning')
+    return redirect(url_for('admin_kegiatan_detail', id=b['kegiatan_id']))
+
+
+@app.route('/admin/kegiatan/<int:id>/hapus', methods=['POST'])
+@admin_required
+def admin_kegiatan_hapus(id):
+    alasan = (request.form.get('alasan') or '').strip()
+    if not alasan:
+        flash('Alasan penghapusan wajib diisi.', 'danger')
+        return redirect(url_for('admin_kegiatan_detail', id=id))
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    keg = conn.execute("SELECT * FROM kegiatan WHERE id=?", (id,)).fetchone()
+    if not keg:
+        conn.close(); flash('Kegiatan tidak ditemukan.', 'danger')
+        return redirect(url_for('admin_kegiatan'))
+    berkas = conn.execute("SELECT * FROM kegiatan_berkas WHERE kegiatan_id=?", (id,)).fetchall()
+    catat_log_hapus(conn, 'kegiatan', keg, alasan)
+    for b in berkas:
+        catat_log_hapus(conn, 'kegiatan_berkas', b, alasan)
+    conn.execute("DELETE FROM kegiatan_berkas WHERE kegiatan_id=?", (id,))
+    conn.execute("UPDATE transaksi SET kegiatan_id=NULL WHERE kegiatan_id=?", (id,))
+    conn.execute("DELETE FROM kegiatan WHERE id=?", (id,))
+    conn.commit(); conn.close()
+    for b in berkas:
+        if b['path']:
+            _buang_berkas(b['path'])
+    flash('Kegiatan dan berkasnya dihapus (tercatat di log penghapusan). Transaksinya tetap ada.', 'warning')
+    return redirect(url_for('admin_kegiatan'))
+
+
+@app.route('/admin/kegiatan/<int:id>/tautkan', methods=['POST'])
+@admin_required
+def admin_kegiatan_tautkan(id):
+    ids = [int(x) for x in request.form.getlist('transaksi_id') if x.isdigit()]
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    n = 0
+    for tid in ids:
+        n += conn.execute("""UPDATE transaksi SET kegiatan_id=? WHERE id=? AND jenis='keluar'
+                             AND jurnal_id IS NULL AND kegiatan_id IS NULL""", (id, tid)).rowcount
+    conn.commit(); conn.close()
+    flash(f'{n} transaksi ditautkan.', 'success' if n else 'info')
+    return redirect(url_for('admin_kegiatan_detail', id=id))
+
+
+@app.route('/admin/kegiatan/<int:id>/lepas/<int:tid>', methods=['POST'])
+@admin_required
+def admin_kegiatan_lepas(id, tid):
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    conn.execute("UPDATE transaksi SET kegiatan_id=NULL WHERE id=? AND kegiatan_id=?", (tid, id))
+    conn.commit(); conn.close()
+    flash('Tautan transaksi dilepas.', 'info')
+    return redirect(url_for('admin_kegiatan_detail', id=id))
+
+
+@app.route('/dokumentasi/berkas/<int:bid>')
+@login_required
+def dokumentasi_berkas(bid):
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    b = conn.execute("SELECT * FROM kegiatan_berkas WHERE id=? AND path IS NOT NULL", (bid,)).fetchone()
+    conn.close()
+    if not b:
+        return 'Berkas tidak ditemukan', 404
+    rel = b['path']
+    if request.args.get('mini') and rel.endswith('.jpg'):
+        rel = rel[:-4] + '_m.jpg'
+    jalur = os.path.join(_dok_dir(), rel)
+    if not os.path.isfile(jalur):
+        return 'Berkas tidak ditemukan', 404
+    resp = send_file(os.path.abspath(jalur), download_name=b['nama_berkas'],
+                     as_attachment=bool(request.args.get('unduh')), max_age=86400)
+    resp.headers['Cache-Control'] = 'private, max-age=86400'
+    return resp
+
+
+@app.route('/admin/kegiatan/<int:id>/zip')
+@admin_required
+def admin_kegiatan_zip(id):
+    import zipfile
+    conn = get_db()
+    _pastikan_kegiatan(conn)
+    keg = conn.execute("SELECT * FROM kegiatan WHERE id=?", (id,)).fetchone()
+    berkas = conn.execute("SELECT * FROM kegiatan_berkas WHERE kegiatan_id=? ORDER BY id", (id,)).fetchall()
+    conn.close()
+    if not keg:
+        return 'Kegiatan tidak ditemukan', 404
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
+        tautan = []
+        for i, b in enumerate(berkas, 1):
+            if b['path'] and os.path.isfile(os.path.join(_dok_dir(), b['path'])):
+                nama = os.path.splitext(b['nama_berkas'] or 'berkas')[0]
+                z.write(os.path.join(_dok_dir(), b['path']), f"{i:03d}_{nama}{os.path.splitext(b['path'])[1]}")
+            elif b['url']:
+                tautan.append(f"{b['url']}  {b['keterangan'] or ''}".strip())
+        if tautan:
+            z.writestr('tautan_video.txt', '\n'.join(tautan))
+    buf.seek(0)
+    nama_zip = re.sub(r'[^A-Za-z0-9 _-]+', '', f"{keg['tanggal']} {keg['nama']}")[:80].strip() or 'kegiatan'
+    return send_file(buf, mimetype='application/zip', as_attachment=True, download_name=nama_zip + '.zip')
+
 
 # ── Backup Database ──────────────────────────────────────────────────────────
 

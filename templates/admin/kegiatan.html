@@ -1,0 +1,75 @@
+{% extends 'admin/base.html' %}
+{% block title %}Dokumentasi Kegiatan{% endblock %}
+{% block page_title %}<i class="bi bi-images"></i> Dokumentasi Kegiatan{% endblock %}
+
+{% block content %}
+<style>
+  .keg-card { border: 1px solid var(--bs-border-color); border-radius: .6rem; overflow: hidden; background: var(--bs-body-bg); height: 100%;
+              display: flex; flex-direction: column; color: inherit; text-decoration: none; transition: box-shadow .15s; }
+  .keg-card:hover { box-shadow: 0 4px 14px rgba(20,40,80,.10); color: inherit; }
+  .keg-sampul { aspect-ratio: 4 / 3; background: var(--bs-tertiary-bg); display: flex; align-items: center; justify-content: center;
+                color: var(--bs-secondary-color); font-size: 2.2rem; }
+  .keg-sampul img { width: 100%; height: 100%; object-fit: cover; }
+  .keg-isi { padding: .7rem .8rem; flex: 1; display: flex; flex-direction: column; gap: .2rem; }
+  .keg-nama { font-weight: 600; line-height: 1.25; }
+  .keg-meta { font-size: .78rem; color: var(--bs-secondary-color); }
+</style>
+
+<div class="d-flex flex-wrap gap-2 align-items-end mb-3">
+  <form class="d-flex flex-wrap gap-2 align-items-end">
+    <select name="tahun" class="form-select form-select-sm" style="width:140px" aria-label="Tahun">
+      <option value="">Semua tahun</option>
+      {% for t in daftar_tahun %}<option {% if t == tahun %}selected{% endif %}>{{ t }}</option>{% endfor %}
+    </select>
+    <select name="program" class="form-select form-select-sm" style="width:220px" aria-label="Program">
+      <option value="">Semua program</option>
+      {% for k, label, _ in programs %}<option value="{{ k }}" {% if k == program %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <input type="search" name="q" value="{{ q }}" class="form-control form-control-sm" style="width:200px"
+           placeholder="Cari nama / lokasi" aria-label="Cari">
+    <button class="btn btn-sm btn-primary">Cari</button>
+  </form>
+  <a href="{{ url_for('admin_kegiatan_form') }}" class="btn btn-sm btn-success ms-auto">
+    <i class="bi bi-plus-lg"></i> Kegiatan Baru
+  </a>
+</div>
+
+{% if belum[0] %}
+<div class="alert alert-warning py-2 small d-flex flex-wrap align-items-center gap-2">
+  <i class="bi bi-camera"></i>
+  <span><b>{{ belum[0] }} penyaluran</b> ({{ belum[1]|rupiah }}) belum punya dokumentasi. Kebijakan: setiap penyaluran wajib berfoto.</span>
+  <a href="{{ url_for('admin_transaksi', perlu_foto=1, jenis='keluar') }}" class="ms-auto">Lihat di Transaksi →</a>
+</div>
+{% endif %}
+
+<div class="row g-3">
+  {% for k in kegiatan %}
+  <div class="col-6 col-md-4 col-xl-3">
+    <a href="{{ url_for('admin_kegiatan_detail', id=k.id) }}" class="keg-card">
+      <div class="keg-sampul">
+        {% if k.sampul_id %}
+          <img src="{{ url_for('dokumentasi_berkas', bid=k.sampul_id, mini=1) }}" alt="{{ k.nama }}" loading="lazy">
+        {% else %}<i class="bi bi-image" aria-hidden="true"></i>{% endif %}
+      </div>
+      <div class="keg-isi">
+        <div class="keg-meta">{{ k.tanggal }}{% if k.tanggal_selesai and k.tanggal_selesai != k.tanggal %} s/d {{ k.tanggal_selesai }}{% endif %}
+          {% if k.sumber == 'arsip' %}· <span class="badge text-bg-light border">arsip</span>{% endif %}</div>
+        <div class="keg-nama">{{ k.nama }}</div>
+        <div class="keg-meta">{{ label_program.get(k.program_key, '') }}{% if k.lokasi %} · {{ k.lokasi }}{% endif %}</div>
+        <div class="keg-meta mt-auto pt-1">
+          <i class="bi bi-camera"></i> {{ k.n_foto }}{% if k.n_lain %} · <i class="bi bi-file-earmark"></i> {{ k.n_lain }}{% endif %}
+          {% if k.total_dana %} · {{ k.total_dana|rupiah }}{% endif %}
+        </div>
+      </div>
+    </a>
+  </div>
+  {% else %}
+  <div class="col-12">
+    <div class="card p-4 text-center text-muted">
+      Belum ada kegiatan{% if tahun or program or q %} yang cocok dengan pencarian{% endif %}.
+      <div class="small mt-1">Buat kegiatan baru, atau dari halaman Transaksi klik <i>"Belum berdokumentasi — unggah"</i> pada baris penyaluran.</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

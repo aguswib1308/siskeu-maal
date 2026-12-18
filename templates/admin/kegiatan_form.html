@@ -1,0 +1,52 @@
+{% extends 'admin/base.html' %}
+{% block title %}{{ 'Ubah' if keg else 'Kegiatan Baru' }}{% endblock %}
+{% block page_title %}<i class="bi bi-images"></i> {{ 'Ubah Kegiatan' if keg else 'Kegiatan Baru' }}{% endblock %}
+
+{% block content %}
+<div class="card p-4" style="max-width: 760px">
+  <form method="POST" action="{{ url_for('admin_kegiatan_simpan') }}" class="row g-3">
+    {% if keg %}<input type="hidden" name="id" value="{{ keg.id }}">{% endif %}
+    <div class="col-md-4">
+      <label class="form-label fw-semibold" for="fTgl">Tanggal kegiatan</label>
+      <input type="date" id="fTgl" name="tanggal" class="form-control" required min="2000-01-01"
+             value="{{ keg.tanggal if keg else tanggal_kerja }}">
+    </div>
+    <div class="col-md-4">
+      <label class="form-label fw-semibold" for="fTglS">Selesai <span class="fw-normal text-muted">(opsional)</span></label>
+      <input type="date" id="fTglS" name="tanggal_selesai" class="form-control" value="{{ keg.tanggal_selesai or '' if keg }}">
+    </div>
+    <div class="col-12">
+      <label class="form-label fw-semibold" for="fNama">Nama kegiatan</label>
+      <input type="text" id="fNama" name="nama" class="form-control" required maxlength="200"
+             value="{{ keg.nama if keg }}" placeholder="Contoh: Santunan Yatim Desa Sukorejo">
+    </div>
+    <div class="col-md-7">
+      <label class="form-label fw-semibold" for="fProg">Program</label>
+      <select id="fProg" name="program_key" class="form-select">
+        <option value="">— tidak spesifik —</option>
+        {% for k, label, _ in programs %}
+        <option value="{{ k }}" {% if keg and keg.program_key == k %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-5">
+      <label class="form-label fw-semibold" for="fMus">Jumlah mustahik</label>
+      <input type="number" id="fMus" name="jumlah_mustahik" min="0" class="form-control" value="{{ keg.jumlah_mustahik or '' if keg }}">
+    </div>
+    <div class="col-12">
+      <label class="form-label fw-semibold" for="fLok">Lokasi</label>
+      <input type="text" id="fLok" name="lokasi" class="form-control" maxlength="200" value="{{ keg.lokasi or '' if keg }}"
+             placeholder="Desa / kecamatan / tempat">
+    </div>
+    <div class="col-12">
+      <label class="form-label fw-semibold" for="fDes">Deskripsi</label>
+      <textarea id="fDes" name="deskripsi" rows="4" class="form-control"
+                placeholder="Cerita singkat: apa yang dilakukan, siapa penerimanya, kerja sama dengan siapa">{{ keg.deskripsi or '' if keg }}</textarea>
+    </div>
+    <div class="col-12 d-flex gap-2">
+      <button class="btn btn-success">Simpan</button>
+      <a href="{{ url_for('admin_kegiatan_detail', id=keg.id) if keg else url_for('admin_kegiatan') }}" class="btn btn-outline-secondary">Batal</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

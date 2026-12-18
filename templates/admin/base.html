@@ -196,6 +196,9 @@
     <a href="/admin/koleksi" class="nav-link {% if '/koleksi' in request.path %}active{% endif %}">
       <i class="bi bi-basket"></i> Fundraising
     </a>
+    <a href="/admin/kegiatan" class="nav-link {% if request.path.startswith('/admin/kegiatan') %}active{% endif %}">
+      <i class="bi bi-images"></i> Dokumentasi Kegiatan
+    </a>
     <a href="/admin/kelompok" class="nav-link {% if '/kelompok' in request.path %}active{% endif %}">
       <i class="bi bi-people-fill"></i> Penyaluran Kelompok
     </a>

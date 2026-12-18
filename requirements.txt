@@ -4,3 +4,4 @@ pywebpush
 py-vapid
 requests
 openpyxl
+Pillow

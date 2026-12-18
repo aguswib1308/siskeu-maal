@@ -1,0 +1,215 @@
+{% extends 'admin/base.html' %}
+{% block title %}{{ keg.nama }}{% endblock %}
+{% block page_title %}<i class="bi bi-images"></i> Dokumentasi Kegiatan{% endblock %}
+
+{% block content %}
+{% set foto = berkas|selectattr('jenis', 'equalto', 'foto')|list %}
+{% set dokumen = berkas|selectattr('jenis', 'equalto', 'dokumen')|list %}
+{% set video = berkas|selectattr('jenis', 'equalto', 'video_link')|list %}
+<style>
+  .galeri { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .8rem; }
+  .galeri figure { margin: 0; border: 1px solid var(--bs-border-color); border-radius: .5rem; overflow: hidden; background: var(--bs-body-bg); }
+  .galeri figure:target { outline: 2px solid var(--bs-primary); }
+  .galeri .gbr { display: block; aspect-ratio: 4 / 3; background: var(--bs-tertiary-bg); }
+  .galeri .gbr img { width: 100%; height: 100%; object-fit: cover; }
+  .galeri figcaption { padding: .45rem .55rem; font-size: .78rem; }
+  .zona-unggah { border: 2px dashed var(--bs-border-color); border-radius: .6rem; padding: 1.2rem; text-align: center; background: var(--bs-tertiary-bg); cursor: pointer; }
+  .zona-unggah.aktif { border-color: var(--bs-primary); background: var(--bs-primary-bg-subtle); }
+  #daftarUnggah li { font-size: .8rem; }
+</style>
+
+<div class="mb-2"><a href="{{ url_for('admin_kegiatan') }}" class="small">← Semua kegiatan</a></div>
+
+<div class="card p-3 mb-3">
+  <div class="d-flex flex-wrap gap-2 align-items-start">
+    <div class="me-auto">
+      <div class="small text-muted">
+        {{ keg.tanggal }}{% if keg.tanggal_selesai and keg.tanggal_selesai != keg.tanggal %} s/d {{ keg.tanggal_selesai }}{% endif %}
+        {% if keg.sumber == 'arsip' %}· <span class="badge text-bg-light border">arsip</span>{% endif %}
+      </div>
+      <h5 class="fw-bold mb-1">{{ keg.nama }}</h5>
+      <div class="small text-muted">
+        {{ label_program.get(keg.program_key, 'Program tidak spesifik') }}
+        {% if keg.lokasi %} · <i class="bi bi-geo-alt"></i> {{ keg.lokasi }}{% endif %}
+        {% if keg.jumlah_mustahik %} · {{ keg.jumlah_mustahik }} mustahik{% endif %}
+        {% if keg.pembuat %} · dicatat {{ keg.pembuat }}{% endif %}
+      </div>
+      {% if keg.deskripsi %}<p class="mt-2 mb-0" style="white-space: pre-line">{{ keg.deskripsi }}</p>{% endif %}
+    </div>
+    <a href="{{ url_for('admin_kegiatan_form', id=keg.id) }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil"></i> Ubah</a>
+    {% if berkas %}
+    <a href="{{ url_for('admin_kegiatan_zip', id=keg.id) }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-file-zip"></i> Unduh semua</a>
+    {% endif %}
+    <form method="POST" action="{{ url_for('admin_kegiatan_hapus', id=keg.id) }}"
+          onsubmit="var a = prompt('Alasan menghapus kegiatan ini beserta semua berkasnya? (wajib, tersimpan di log)'); if (!a || !a.trim()) return false; this.alasan.value = a; return true;">
+      <input type="hidden" name="alasan">
+      <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i> Hapus</button>
+    </form>
+  </div>
+</div>
+
+<div class="card p-3 mb-3">
+  <div class="fw-bold mb-2">Unggah foto &amp; dokumen</div>
+  <label class="zona-unggah d-block" id="zona" for="inBerkas">
+    <i class="bi bi-cloud-arrow-up fs-3 d-block"></i>
+    Klik untuk memilih, atau seret berkas ke sini. Bisa banyak sekaligus.
+    <div class="small text-muted mt-1">Foto JPG/PNG/WebP (maks. {{ foto_maks }} MB, otomatis dikecilkan) · PDF (maks. {{ dokumen_maks }} MB) · Berkas yang sama tidak bisa masuk dua kali.</div>
+  </label>
+  <input type="file" id="inBerkas" class="visually-hidden" multiple accept="image/jpeg,image/png,image/webp,application/pdf">
+  <ul id="daftarUnggah" class="list-unstyled mt-2 mb-0"></ul>
+</div>
+
+<div class="card p-3 mb-3">
+  <div class="fw-bold mb-2">Foto ({{ foto|length }})</div>
+  {% if foto %}
+  <div class="galeri">
+    {% for b in foto %}
+    <figure id="berkas-{{ b.id }}">
+      <a class="gbr" href="{{ url_for('dokumentasi_berkas', bid=b.id) }}" target="_blank" rel="noopener">
+        <img src="{{ url_for('dokumentasi_berkas', bid=b.id, mini=1) }}" alt="{{ b.keterangan or b.nama_berkas }}" loading="lazy">
+      </a>
+      <figcaption>
+        <form method="POST" action="{{ url_for('admin_kegiatan_berkas_ubah', bid=b.id) }}" class="d-flex flex-column gap-1">
+          <input type="text" name="keterangan" value="{{ b.keterangan or '' }}" class="form-control form-control-sm"
+                 placeholder="Keterangan foto" aria-label="Keterangan foto">
+          <div class="form-check small">
+            <input class="form-check-input" type="checkbox" name="izin_publikasi" value="1" id="izin{{ b.id }}" {% if b.izin_publikasi %}checked{% endif %}>
+            <label class="form-check-label" for="izin{{ b.id }}">Ada izin publikasi</label>
+          </div>
+          <button class="btn btn-sm btn-outline-primary py-0">Simpan</button>
+        </form>
+        <div class="d-flex justify-content-between align-items-center mt-1">
+          {% if b.sampul %}<span class="badge text-bg-primary">Sampul</span>{% else %}
+          <form method="POST" action="{{ url_for('admin_kegiatan_berkas_ubah', bid=b.id) }}">
+            <input type="hidden" name="sampul" value="1">
+            <button class="btn btn-link btn-sm p-0">Jadikan sampul</button>
+          </form>{% endif %}
+          <form method="POST" action="{{ url_for('admin_kegiatan_berkas_hapus', bid=b.id) }}"
+                onsubmit="var a = prompt('Alasan menghapus foto ini? (wajib)'); if (!a || !a.trim()) return false; this.alasan.value = a; return true;">
+            <input type="hidden" name="alasan">
+            <button class="btn btn-link btn-sm p-0 text-danger" aria-label="Hapus foto"><i class="bi bi-trash"></i></button>
+          </form>
+        </div>
+        <div class="text-muted mt-1">{{ b.pengunggah or '' }} · {{ (b.diunggah_at or '')[:10] }}</div>
+      </figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  {% else %}<div class="text-muted small">Belum ada foto.</div>{% endif %}
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <div class="fw-bold mb-2">Dokumen ({{ dokumen|length }})</div>
+      {% for b in dokumen %}
+      <div class="d-flex align-items-center gap-2 border-bottom py-1 small" id="berkas-{{ b.id }}">
+        <i class="bi bi-file-earmark-pdf text-danger"></i>
+        <a href="{{ url_for('dokumentasi_berkas', bid=b.id) }}" target="_blank" rel="noopener" class="me-auto">{{ b.nama_berkas }}</a>
+        <span class="text-muted">{{ (b.ukuran / 1024)|round|int }} KB</span>
+        <form method="POST" action="{{ url_for('admin_kegiatan_berkas_hapus', bid=b.id) }}"
+              onsubmit="var a = prompt('Alasan menghapus dokumen ini? (wajib)'); if (!a || !a.trim()) return false; this.alasan.value = a; return true;">
+          <input type="hidden" name="alasan">
+          <button class="btn btn-link btn-sm p-0 text-danger" aria-label="Hapus dokumen"><i class="bi bi-trash"></i></button>
+        </form>
+      </div>
+      {% else %}<div class="text-muted small">Belum ada dokumen (proposal, LPJ, berita acara, daftar penerima).</div>{% endfor %}
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <div class="fw-bold mb-2">Video ({{ video|length }})</div>
+      {% for b in video %}
+      <div class="d-flex align-items-center gap-2 border-bottom py-1 small">
+        <i class="bi bi-play-btn text-danger"></i>
+        <a href="{{ b.url }}" target="_blank" rel="noopener noreferrer" class="me-auto text-break">{{ b.keterangan or b.url }}</a>
+        <form method="POST" action="{{ url_for('admin_kegiatan_berkas_hapus', bid=b.id) }}"
+              onsubmit="var a = prompt('Alasan menghapus tautan ini? (wajib)'); if (!a || !a.trim()) return false; this.alasan.value = a; return true;">
+          <input type="hidden" name="alasan">
+          <button class="btn btn-link btn-sm p-0 text-danger" aria-label="Hapus tautan"><i class="bi bi-trash"></i></button>
+        </form>
+      </div>
+      {% endfor %}
+      <form method="POST" action="{{ url_for('admin_kegiatan_video', id=keg.id) }}" class="d-flex flex-wrap gap-2 mt-2">
+        <input type="url" name="url" class="form-control form-control-sm" style="flex: 2 1 200px" required
+               placeholder="https://youtube.com/… atau tautan Drive/Instagram" aria-label="Tautan video">
+        <input type="text" name="keterangan" class="form-control form-control-sm" style="flex: 1 1 120px" placeholder="Judul" aria-label="Judul video">
+        <button class="btn btn-sm btn-outline-primary">Tambah</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div class="card p-3">
+  <div class="fw-bold mb-2">Transaksi penyaluran terkait</div>
+  {% if transaksi %}
+  <table class="table table-sm small align-middle">
+    <thead class="table-light"><tr><th>Tanggal</th><th>Akun</th><th>Penerima / keterangan</th><th class="text-end">Jumlah</th><th></th></tr></thead>
+    <tbody>
+    {% for t in transaksi %}
+      <tr><td>{{ t.tanggal }}</td><td><code>{{ t.kode }}</code> {{ t.coa_nama }}</td>
+        <td>{{ t.penerima or '' }} {{ t.nama_kegiatan or t.keterangan or '' }}</td>
+        <td class="text-end">{{ t.jumlah|rupiah }}</td>
+        <td><form method="POST" action="{{ url_for('admin_kegiatan_lepas', id=keg.id, tid=t.id) }}">
+          <button class="btn btn-link btn-sm p-0">lepas</button></form></td></tr>
+    {% endfor %}
+      <tr class="fw-semibold"><td colspan="3">Total dana disalurkan</td><td class="text-end">{{ transaksi|sum(attribute='jumlah')|rupiah }}</td><td></td></tr>
+    </tbody>
+  </table>
+  {% else %}<div class="text-muted small mb-2">Belum ada transaksi yang ditautkan.</div>{% endif %}
+
+  {% if kandidat %}
+  <details class="mt-2">
+    <summary class="small">Tautkan penyaluran lain (±31 hari dari tanggal kegiatan, belum berdokumentasi: {{ kandidat|length }})</summary>
+    <form method="POST" action="{{ url_for('admin_kegiatan_tautkan', id=keg.id) }}" class="mt-2">
+      <table class="table table-sm small align-middle mb-2">
+        {% for t in kandidat %}
+        <tr><td style="width:2rem"><input type="checkbox" class="form-check-input" name="transaksi_id" value="{{ t.id }}" id="k{{ t.id }}" aria-label="Pilih transaksi {{ t.id }}"></td>
+          <td><label for="k{{ t.id }}">{{ t.tanggal }}</label></td><td><code>{{ t.kode }}</code> {{ t.coa_nama }}</td>
+          <td>{{ t.penerima or '' }} {{ t.nama_kegiatan or t.keterangan or '' }}</td><td class="text-end">{{ t.jumlah|rupiah }}</td></tr>
+        {% endfor %}
+      </table>
+      <button class="btn btn-sm btn-outline-primary">Tautkan yang dipilih</button>
+    </form>
+  </details>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const url = {{ url_for('admin_kegiatan_unggah', id=keg.id)|tojson }};
+  const input = document.getElementById('inBerkas'), zona = document.getElementById('zona'),
+        daftar = document.getElementById('daftarUnggah');
+  async function unggah(files) {
+    let ok = 0;
+    for (const f of files) {            // satu per satu: aman dari batas ukuran permintaan
+      const li = document.createElement('li');
+      li.textContent = '⏳ ' + f.name;
+      daftar.appendChild(li);
+      const fd = new FormData(); fd.append('berkas', f);
+      try {
+        const r = await fetch(url, {method: 'POST', body: fd});
+        const j = await r.json().catch(() => ({pesan: f.name + ': gagal (' + r.status + ')'}));
+        li.textContent = (r.ok ? '✅ ' : '❌ ') + j.pesan;
+        li.className = r.ok ? 'text-success' : 'text-danger';
+        if (r.ok) ok++;
+      } catch (e) {
+        li.textContent = '❌ ' + f.name + ': koneksi terputus, coba lagi.'; li.className = 'text-danger';
+      }
+    }
+    if (ok) {
+      const li = document.createElement('li');
+      li.textContent = ok + ' berkas tersimpan — memuat ulang…';
+      daftar.appendChild(li);
+      setTimeout(() => location.reload(), 1200);
+    }
+  }
+  input.addEventListener('change', () => { unggah([...input.files]); input.value = ''; });
+  ['dragenter', 'dragover'].forEach(ev => zona.addEventListener(ev, e => { e.preventDefault(); zona.classList.add('aktif'); }));
+  ['dragleave', 'drop'].forEach(ev => zona.addEventListener(ev, e => { e.preventDefault(); zona.classList.remove('aktif'); }));
+  zona.addEventListener('drop', e => unggah([...e.dataTransfer.files]));
+})();
+</script>
+{% endblock %}
