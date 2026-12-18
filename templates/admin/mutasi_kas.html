@@ -1,0 +1,94 @@
+{% extends 'admin/base.html' %}
+{% block title %}Mutasi Kas/Bank{% endblock %}
+{% block page_title %}<i class="bi bi-bank"></i> Mutasi Antar Akun Kas/Bank{% endblock %}
+
+{% block content %}
+<div class="alert alert-info small">
+  Mutasi = memindahkan <b>uang fisik</b> antar tempat simpan (mis. setor kas tunai ke BSI, tarik BSI untuk kas).
+  Saldo per jenis dana (zakat/infak/amil) <b>tidak berubah</b>. Untuk memindah <b>hak dana</b> antar jenis dana, pakai
+  <a href="/admin/jurnal">Jurnal Non-Tunai</a>.
+</div>
+
+<div class="row g-3 mb-3">
+  {% for a in saldo %}
+  <div class="col-6 col-md-3">
+    <div class="card p-3 h-100">
+      <div class="small text-muted">{{ a.nama }}</div>
+      <div class="fs-5 fw-bold {% if a.saldo < 0 %}text-danger{% endif %}">{{ a.saldo|rupiah }}</div>
+      {% if a.saldo < 0 %}<div class="small text-danger">Minus — cek pencatatan/rekonsiliasi</div>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+<div class="small text-muted mb-3">Saldo per {{ tanggal_kerja }}.</div>
+
+<div class="card p-3 mb-3">
+  <div class="fw-bold mb-2">Catat Mutasi</div>
+  <form method="POST" action="/admin/mutasi-kas/tambah" class="row g-2 align-items-end"
+        onsubmit="this.jumlah.value=this.jumlah.value.replace(/\D/g,''); this.querySelector('button').disabled=true; return true;">
+    <div class="col-md-2">
+      <label class="form-label small fw-semibold">Tanggal</label>
+      <input type="date" name="tanggal" class="form-control form-control-sm" required value="{{ tanggal_kerja }}">
+    </div>
+    <div class="col-md-2">
+      <label class="form-label small fw-semibold">Dari akun</label>
+      <select name="dari_akun_id" class="form-select form-select-sm" required>
+        <option value="">— pilih —</option>
+        {% for a in saldo %}<option value="{{ a.id }}">{{ a.nama }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label small fw-semibold">Ke akun</label>
+      <select name="ke_akun_id" class="form-select form-select-sm" required>
+        <option value="">— pilih —</option>
+        {% for a in saldo %}<option value="{{ a.id }}">{{ a.nama }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label small fw-semibold">Jumlah (Rp)</label>
+      <input type="text" name="jumlah" class="form-control form-control-sm" required inputmode="numeric"
+             oninput="var r=this.value.replace(/\D/g,''); this.value=r?parseInt(r).toLocaleString('id-ID'):''">
+    </div>
+    <div class="col-md-1">
+      <label class="form-label small fw-semibold">No. bukti</label>
+      <input type="text" name="no_bukti" class="form-control form-control-sm" placeholder="opsional">
+    </div>
+    <div class="col-md-2">
+      <label class="form-label small fw-semibold">Keterangan</label>
+      <input type="text" name="keterangan" class="form-control form-control-sm" required placeholder="Setor kas ke BSI">
+    </div>
+    <div class="col-md-1">
+      <button class="btn btn-sm btn-success w-100">Simpan</button>
+    </div>
+  </form>
+</div>
+
+<div class="card p-3">
+  <form class="d-flex gap-2 mb-2">
+    <input type="month" name="bulan" value="{{ bulan }}" class="form-control form-control-sm" style="width:160px">
+    <button class="btn btn-sm btn-primary">Filter</button>
+  </form>
+  <table class="table table-sm table-hover align-middle small">
+    <thead class="table-light"><tr><th>Tanggal</th><th>Dari</th><th>Ke</th><th class="text-end">Jumlah</th>
+      <th>No. bukti</th><th>Keterangan</th><th>Petugas</th><th></th></tr></thead>
+    <tbody>
+    {% for m in mutasi %}
+      <tr>
+        <td class="text-muted">{{ m.tanggal }}</td><td>{{ m.dari_nama }}</td><td>{{ m.ke_nama }}</td>
+        <td class="text-end fw-semibold">{{ m.jumlah|rupiah }}</td><td>{{ m.no_bukti or '—' }}</td>
+        <td>{{ m.keterangan }}</td><td>{{ m.petugas }}</td>
+        <td>
+          <form method="POST" action="/admin/mutasi-kas/hapus/{{ m.id }}"
+                onsubmit="var a = prompt('Alasan menghapus mutasi ini? (wajib, tersimpan di log)'); if (!a || !a.trim()) return false; this.alasan.value = a; return true;">
+            <input type="hidden" name="alasan">
+            <button class="btn btn-sm btn-link text-danger p-0"><i class="bi bi-trash"></i></button>
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8" class="text-center text-muted py-3">Belum ada mutasi bulan ini</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

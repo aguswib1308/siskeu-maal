@@ -11,11 +11,43 @@
     </form>
   </div>
   <div class="col-auto">
+    <a href="/admin/panduan-jurnal" class="btn btn-sm btn-outline-secondary"><i class="bi bi-book"></i> Panduan Jurnal</a>
     <button class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#modalJurnal">
       <i class="bi bi-plus-lg"></i> Tambah Jurnal
     </button>
   </div>
 </div>
+
+{% if hak_amil %}
+<div class="card p-3 mb-3">
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <div>
+      <div class="fw-bold">Hak Amil {{ bulan }}</div>
+      <div class="small text-muted">Kebijakan: 12,5% dari penerimaan zakat, 20% dari penerimaan infak terikat (per program), 0% dari infak tidak terikat.</div>
+    </div>
+    {% set total_kurang = hak_amil|sum(attribute='kurang') %}
+    <form method="POST" action="/admin/jurnal/hak-amil"
+          onsubmit="return confirm('Catat jurnal hak amil {{ bulan }} sebesar Rp ' + {{ total_kurang|tojson }}.toLocaleString('id-ID') + '?')">
+      <input type="hidden" name="bulan" value="{{ bulan }}">
+      <button class="btn btn-sm btn-primary" {% if total_kurang <= 0 %}disabled{% endif %}>
+        <i class="bi bi-calculator"></i> Catat Hak Amil {{ total_kurang|rupiah }}
+      </button>
+    </form>
+  </div>
+  <table class="table table-sm small mb-0">
+    <thead class="table-light"><tr><th>Sumber</th><th class="text-end">Penerimaan</th><th class="text-end">%</th>
+      <th class="text-end">Hak amil</th><th class="text-end">Sudah dicatat</th><th class="text-end">Kurang</th></tr></thead>
+    <tbody>
+    {% for b in hak_amil %}
+      <tr><td>{{ b.label }}{% if b.jenis_dana != 'zakat' %} <code>[{{ b.kunci }}]</code>{% endif %}</td>
+        <td class="text-end">{{ b.basis|rupiah }}</td><td class="text-end">{{ '%g'|format(b.persen*100) }}</td>
+        <td class="text-end">{{ b.hak|rupiah }}</td><td class="text-end">{{ b.sudah|rupiah }}</td>
+        <td class="text-end fw-semibold">{{ b.kurang|rupiah }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
 
 <div class="card p-3">
   <div class="table-responsive">
@@ -103,7 +135,16 @@
           <label class="form-label fw-semibold">Keterangan</label>
           <input type="text" name="keterangan" class="form-control" required
                  placeholder="Contoh: Hibah penutup defisit SSG Desember 2026 dari infak tidak terikat">
-          <div class="form-text">Debit = akun penerimaan dana tujuan (4.x). Kredit = 5.2.8 Hibah ke Dana Lain atau akun penyaluran dana asal. Dana infak terikat tidak bisa dipindah.</div>
+          <div class="form-text">Debit = akun penerimaan dana tujuan (4.x). Kredit = 5.2.8 Hibah ke Dana Lain atau akun penyaluran dana asal. Lihat <a href="/admin/panduan-jurnal" target="_blank">Panduan Jurnal</a>.</div>
+        </div>
+        <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="izin_terikat" value="1" id="izinTerikat">
+            <label class="form-check-label small" for="izinTerikat">
+              Akun kredit adalah dana <b>infak terikat</b> dan pemindahan ini sudah <b>disetujui donatur</b>
+              (donasi dialihkan). Tidak perlu dicentang untuk hibah dari 5.2.8.
+            </label>
+          </div>
         </div>
       </div>
       <div class="modal-footer">

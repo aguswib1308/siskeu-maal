@@ -200,8 +200,8 @@ def pentasyarufan(conn, tahun):
             if bd:
                 bidang[b][bd] += jumlah
             continue
-        if kode in EXCLUDE_DARI_BIDANG:
-            continue  # transfer/operasional internal, bukan program (lihat batasan modul)
+        if kode in EXCLUDE_DARI_BIDANG or kode.startswith('5.5.9.'):
+            continue  # transfer/operasional internal / hak amil terikat (sudah di kolom untuk_amil)
         bd = bidang_dari_kode(kode)
         if bd:
             bidang[b][bd] += jumlah
@@ -217,7 +217,9 @@ def pentasyarufan(conn, tahun):
     # bukan penghimpunan. Kalau difilter, kolom G jadi 0 & laporan salah.
     amil_masuk = conn.execute("""
         SELECT strftime('%m', tanggal) bln, SUM(jumlah) total
-        FROM transaksi WHERE jenis='masuk' AND jenis_dana='amil' AND strftime('%Y', tanggal)=?
+        FROM transaksi t WHERE jenis='masuk' AND jenis_dana='amil' AND strftime('%Y', tanggal)=?
+          -- bagian amil dari ZAKAT (4.3.1) sudah tampil di asnaf 'amil', bukan infaq utk amil
+          AND coa_id NOT IN (SELECT id FROM chart_of_accounts WHERE kode='4.3.1')
         GROUP BY bln
     """, (str(tahun),)).fetchall()
     for r in amil_masuk:

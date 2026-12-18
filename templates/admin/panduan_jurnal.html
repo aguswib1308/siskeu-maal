@@ -1,0 +1,183 @@
+{% extends 'admin/base.html' %}
+{% block title %}Panduan Jurnal{% endblock %}
+{% block page_title %}<i class="bi bi-book"></i> Panduan Jurnal Non-Tunai &amp; Mutasi Kas{% endblock %}
+
+{% block content %}
+<style>
+  .panduan h5 { margin-top: 1.6rem; font-weight: 700; }
+  .panduan .contoh { border: 1px solid #dde3ec; border-radius: .5rem; background: #f8f9fb; padding: .8rem 1rem; margin: .8rem 0; }
+  .panduan .larang { border: 1px solid #f1c9c9; border-radius: .5rem; background: #fdf3f3; padding: .8rem 1rem; margin: .8rem 0; }
+  .panduan table { font-size: .85rem; }
+  .panduan code { font-size: .8rem; }
+</style>
+<div class="card p-4 panduan" style="max-width: 980px">
+
+<p class="text-muted mb-1">Untuk admin keuangan Baitul Maal. Berlaku mulai Desember 2026, mengikuti hasil audit transaksi 2026.</p>
+<nav class="small">
+  <a href="#konsep">1. Konsep</a> ·
+  <a href="#aturan">2. Aturan</a> ·
+  <a href="#akun">3. Akun yang sering dipakai</a> ·
+  <a href="#contoh">4. Contoh jurnal</a> ·
+  <a href="#mutasi">5. Mutasi kas</a> ·
+  <a href="#tutup">6. Tutup bulan</a> ·
+  <a href="#salah">7. Kesalahan yang harus dihindari</a>
+</nav>
+
+<h5 id="konsep">1. Konsep dasar</h5>
+<p>Setiap rupiah di Baitul Maal punya <b>dua keterangan</b> yang terpisah:</p>
+<table class="table table-bordered">
+  <tr><th style="width:22%">Dimensi</th><th>Menjawab</th><th>Contoh</th><th>Dipindah lewat</th></tr>
+  <tr><td><b>Jenis dana</b></td><td>Uang ini <i>milik siapa / untuk apa</i>?</td>
+      <td>Zakat, Infak Terikat (per program: CY, MOP, IDHU…), Infak Tidak Terikat, Amil, Wakaf</td>
+      <td><b>Jurnal Non-Tunai</b></td></tr>
+  <tr><td><b>Akun kas</b></td><td>Uang ini <i>fisiknya di mana</i>?</td>
+      <td>Kas Tunai, Simpanan di BMT, Bank BSI, E-Wallet</td>
+      <td><b>Mutasi Kas/Bank</b></td></tr>
+</table>
+<p>Jurnal <b>tidak menggerakkan uang fisik</b>; uangnya tetap di laci/rekening yang sama, hanya hak dananya yang pindah.
+Sebaliknya, mutasi kas <b>tidak mengubah hak dana</b>; zakat tetap zakat, hanya tempat simpannya yang pindah.</p>
+
+<p>Cara sistem mencatat satu jurnal:</p>
+<table class="table table-bordered">
+  <tr><th>Sisi</th><th>Isi dengan</th><th>Tercatat sebagai</th><th>Akibat</th></tr>
+  <tr><td><b>Debit</b> (tujuan)</td><td>Akun <b>penerimaan</b> (4.x) dana yang menerima</td><td>transaksi <i>masuk</i></td><td>saldo dana tujuan naik</td></tr>
+  <tr><td><b>Kredit</b> (sumber)</td><td>Akun <b>penyaluran</b> (5.x) dana yang memberi</td><td>transaksi <i>keluar</i></td><td>saldo dana sumber turun</td></tr>
+</table>
+<p>Total semua dana tidak berubah; yang berubah hanya pembagiannya.</p>
+
+<h5 id="aturan">2. Aturan wajib</h5>
+<ol>
+  <li><b>Keterangan wajib</b> dan harus menjawab: <i>apa, untuk program apa, bulan apa, dari dana apa</i>.
+      Pola: <code>Hibah antar-dana: penutup defisit &lt;program&gt; &lt;bulan tahun&gt; (dari infak tidak terikat)</code>.</li>
+  <li><b>Debit harus akun penerimaan (4.x)</b> dan <b>kredit harus akun penyaluran (5.x)</b>. Sistem menolak pola lain.</li>
+  <li><b>Menutup kekurangan selalu dari infak tidak terikat</b> lewat akun <code>5.2.8 Hibah ke Dana Lain</code>.</li>
+  <li><b>Dana infak terikat adalah amanah donatur.</b> Hanya boleh dipindah ke program lain bila donasinya memang
+      dialihkan atas persetujuan donatur. Centang konfirmasi di form dan tulis dasar persetujuannya di keterangan.</li>
+  <li><b>Dana zakat hanya untuk 8 asnaf.</b> Jangan dipakai menutup defisit program infak, dan jangan dijurnal ke dana lain
+      selain hak amil 12,5%.</li>
+  <li><b>Tanggal</b> = tanggal kejadian atau akhir bulan yang ditutup, bukan tanggal input.</li>
+  <li><b>No. bukti</b> diisi bila ada memo/disposisi (mis. <code>JU-2026-12-01</code>).</li>
+  <li><b>Jurnal bukan alat koreksi salah input.</b> Salah akun/nominal pada transaksi biasa → hapus transaksinya
+      (dengan alasan) lalu input ulang.</li>
+  <li><b>Menghapus jurnal wajib alasan</b>; salinannya tersimpan di log penghapusan.</li>
+</ol>
+
+<h5 id="akun">3. Akun yang sering dipakai</h5>
+<table class="table table-sm table-bordered">
+  <tr><th>Kode</th><th>Nama</th><th>Dana</th><th>Dipakai sebagai</th></tr>
+  <tr><td><code>5.2.8</code></td><td>Hibah ke Dana Lain (Amil/Terikat)</td><td>Infak tidak terikat</td><td>Kredit semua hibah penutup defisit</td></tr>
+  <tr><td><code>4.3.3</code></td><td>Penerimaan Lain Dana Amil [OP]</td><td>Amil</td><td>Debit hibah dari infak tidak terikat ke amil</td></tr>
+  <tr><td><code>4.3.1</code></td><td>Bagian Amil dari Zakat</td><td>Amil</td><td>Debit hak amil 12,5% zakat</td></tr>
+  <tr><td><code>5.1.3</code></td><td>Amil (asnaf)</td><td>Zakat</td><td>Kredit hak amil 12,5% zakat</td></tr>
+  <tr><td><code>4.3.2</code></td><td>Bagian Amil dari Infak/Sedekah</td><td>Amil</td><td>Debit hak amil 20% infak terikat</td></tr>
+  <tr><td><code>5.5.9.xx</code></td><td>Hak Amil &lt;program&gt; [KODE]</td><td>Infak terikat</td><td>Kredit hak amil 20% per program (dibuat otomatis)</td></tr>
+  <tr><td><code>4.2.1.xx</code></td><td>Infaq Terikat &lt;program&gt; [KODE]</td><td>Infak terikat</td><td>Debit penutup defisit program</td></tr>
+</table>
+
+<h5 id="contoh">4. Contoh jurnal</h5>
+
+<div class="contoh">
+  <b>A. Hibah infak tidak terikat → dana amil</b> (menutup beban operasional amil yang minus)<br>
+  Kasus: November 2026 beban amil Rp 1.250.000 sedangkan penerimaan amil Rp 0, sehingga saldo amil −1.250.000.
+  <table class="table table-sm table-bordered bg-white mt-2 mb-1">
+    <tr><th>Tanggal</th><th>Debit</th><th>Kredit</th><th class="text-end">Jumlah</th></tr>
+    <tr><td>2026-11-30</td><td><code>4.3.3</code> Penerimaan Lain Dana Amil [OP]</td><td><code>5.2.8</code> Hibah ke Dana Lain</td><td class="text-end">1.250.000</td></tr>
+  </table>
+  Keterangan: <code>Hibah antar-dana: penutup beban operasional amil November 2026 (dari infak tidak terikat)</code><br>
+  Akibat: Amil −1.250.000 → 0; Infak tidak terikat turun 1.250.000; kas fisik tetap.
+  Konfirmasi tidak perlu dicentang karena sumbernya bukan dana terikat.
+</div>
+
+<div class="contoh">
+  <b>B. Menutup defisit program terikat</b> (mis. Mobil Operasional [MOP] minus Rp 600.000)<br>
+  Cek dulu angka minusnya di <a href="/admin/laporan/saldo-program">Laporan Saldo per Program</a>.
+  <table class="table table-sm table-bordered bg-white mt-2 mb-1">
+    <tr><th>Debit</th><th>Kredit</th><th class="text-end">Jumlah</th></tr>
+    <tr><td><code>4.2.1.08</code> Infaq Terikat Mobil Operasional [MOP]</td><td><code>5.2.8</code> Hibah ke Dana Lain</td><td class="text-end">600.000</td></tr>
+  </table>
+  Keterangan: <code>Hibah antar-dana: penutup defisit Mobil Operasional [MOP] Desember 2026 (dari infak tidak terikat)</code><br>
+  Akibat: saldo program MOP jadi 0. Leg hibah tidak dihitung sebagai donasi/penyaluran di laporan LAZ.
+</div>
+
+<div class="contoh">
+  <b>C. Hak amil 12,5% dari zakat</b>: <b>otomatis</b>, tidak perlu input manual.<br>
+  Di halaman <a href="/admin/jurnal">Jurnal</a>, pilih bulan; panel <i>Hak Amil</i> menghitung 12,5% × penerimaan zakat bulan itu.
+  Klik <b>Catat Hak Amil</b>. Sistem membuat jurnal:
+  <table class="table table-sm table-bordered bg-white mt-2 mb-1">
+    <tr><th>Debit</th><th>Kredit</th><th class="text-end">Jumlah (contoh zakat masuk 4.000.000)</th></tr>
+    <tr><td><code>4.3.1</code> Bagian Amil dari Zakat</td><td><code>5.1.3</code> Amil (asnaf)</td><td class="text-end">500.000</td></tr>
+  </table>
+  Tombol aman diklik ulang: yang sudah tercatat tidak dicatat lagi, hanya selisihnya (mis. bila ada zakat susulan).
+</div>
+
+<div class="contoh">
+  <b>D. Hak amil 20% dari infak terikat</b>: <b>otomatis</b>, dihitung per program.<br>
+  Contoh: Cinta Yatim [CY] menerima 2.000.000 bulan ini → hak amil 400.000.
+  <table class="table table-sm table-bordered bg-white mt-2 mb-1">
+    <tr><th>Debit</th><th>Kredit</th><th class="text-end">Jumlah</th></tr>
+    <tr><td><code>4.3.2</code> Bagian Amil dari Infak/Sedekah</td><td><code>5.5.9.xx</code> Hak Amil Yatim [CY]</td><td class="text-end">400.000</td></tr>
+  </table>
+  Akibat: saldo program CY turun 400.000, saldo amil naik 400.000.
+  <b>Infak tidak terikat tidak dipotong (0%).</b> Penerimaan hibah antar-dana juga bukan basis hak amil.
+</div>
+
+<div class="contoh">
+  <b>E. Pengalihan donasi terikat atas persetujuan donatur</b> (mis. sisa Bencana Wonogiri [BW] dialihkan ke Air Bersih [AB])
+  <table class="table table-sm table-bordered bg-white mt-2 mb-1">
+    <tr><th>Debit</th><th>Kredit</th><th class="text-end">Jumlah</th></tr>
+    <tr><td><code>4.2.1.15</code> Bantuan Air Bersih [AB]</td><td><code>5.5.5.01</code> Bencana Wonogiri [BW]</td><td class="text-end">250.000</td></tr>
+  </table>
+  <b>Centang</b> "pemindahan ini sudah disetujui donatur". Keterangan:
+  <code>Pengalihan donasi BW ke Air Bersih sesuai persetujuan donatur (memo tgl …)</code>.
+</div>
+
+<div class="contoh">
+  <b>F. Membetulkan jurnal yang salah</b><br>
+  Jurnal tidak bisa diedit. Hapus jurnalnya (isi alasan, mis. <i>"akun kredit salah, harus 5.2.8"</i>),
+  lalu catat ulang dengan akun dan keterangan yang benar. Contoh kasus audit: jurnal 500.000 untuk Yatim [CY]
+  dulu mengkredit <code>4.2.2</code> (akun penerimaan) tanpa keterangan, lalu dicatat ulang sebagai
+  Debit <code>4.2.1.06</code> / Kredit <code>5.2.8</code>.
+</div>
+
+<h5 id="mutasi">5. Mutasi antar akun kas (bukan jurnal)</h5>
+<p>Menu <a href="/admin/mutasi-kas">Mutasi Kas/Bank</a> dipakai saat uang fisik pindah tempat:</p>
+<table class="table table-sm table-bordered">
+  <tr><th>Kejadian</th><th>Dari</th><th>Ke</th></tr>
+  <tr><td>Setor hasil kencleng/kotak infak ke rekening</td><td>Kas Tunai</td><td>Bank BSI</td></tr>
+  <tr><td>Tarik dari bank untuk penyaluran tunai</td><td>Bank BSI</td><td>Kas Tunai</td></tr>
+  <tr><td>Simpan kas ke tabungan BMT</td><td>Kas Tunai</td><td>Simpanan di BMT</td></tr>
+  <tr><td>Saldo e-wallet dicairkan ke rekening</td><td>E-Wallet</td><td>Bank BSI</td></tr>
+</table>
+<p>Isi no. bukti dengan nomor slip setoran/penarikan. Tujuannya agar saldo tiap akun sama dengan buku tabungan/rekening
+koran (rekonsiliasi). Donasi yang masuk lewat transfer bank <b>dicatat sebagai transaksi biasa dengan akun kas Bank BSI</b>,
+bukan Kas Tunai lalu dimutasi.</p>
+<div class="larang">Saldo akun kas <b>tidak boleh minus</b>. Kas Tunai minus berarti ada penyaluran dari bank yang tercatat
+sebagai tunai, atau setoran ke bank yang belum dicatat sebagai mutasi.</div>
+
+<h5 id="tutup">6. Langkah tutup bulan</h5>
+<ol>
+  <li>Pastikan semua penerimaan dan penyaluran bulan itu sudah diinput, dengan akun kas yang benar.</li>
+  <li>Catat <b>mutasi kas</b> sesuai slip setoran/penarikan, lalu cocokkan saldo Bank BSI dengan rekening koran
+      dan Kas Tunai dengan hitungan fisik.</li>
+  <li>Buka <b>Jurnal</b> → panel <b>Hak Amil</b> bulan itu → klik <b>Catat Hak Amil</b>.</li>
+  <li>Buka <b>Laporan Saldo per Program</b>. Untuk setiap program terikat yang minus → jurnal hibah (contoh B).</li>
+  <li>Bila <b>dana amil</b> masih minus setelah hak amil → jurnal hibah ke amil (contoh A).</li>
+  <li>Bila <b>dana zakat</b> minus → jangan ditutup dengan jurnal; periksa penyaluran zakat yang salah akun/dobel.</li>
+  <li>Cek <b>Neraca</b>: total per jenis dana harus sama dengan total akun kas.</li>
+</ol>
+
+<h5 id="salah">7. Kesalahan yang ditemukan audit 2026, jangan diulang</h5>
+<div class="larang">
+  <ul class="mb-0">
+    <li>Jurnal mengkredit akun <b>penerimaan</b> (4.2.2) sehingga laporan penerimaan berkurang palsu.</li>
+    <li>Jurnal tanpa keterangan dan tanpa no. bukti.</li>
+    <li>Menyalurkan zakat melebihi saldo zakat sehingga dana zakat minus.</li>
+    <li>Beban amil dibayar tanpa hak amil/hibah sehingga dana amil minus.</li>
+    <li>Transaksi dari/ke bank dicatat sebagai Kas Tunai sehingga Kas Tunai minus.</li>
+    <li>Input ganda setoran yang sama (sekarang ditahan sistem; centang <i>Bukan input ganda</i> hanya bila benar setoran lain).</li>
+    <li>Mengubah angka langsung di database. Semua koreksi harus lewat aplikasi agar tercatat.</li>
+  </ul>
+</div>
+
+</div>
+{% endblock %}

@@ -344,7 +344,7 @@ LAZ_BIDANG_LIST = ['pendidikan', 'kesehatan', 'sosial', 'ekonomi', 'dakwah', 'qu
 LAZ_BIDANG_LABEL = {'pendidikan': 'Pendidikan', 'kesehatan': 'Kesehatan',
                      'sosial': 'Sosial/Kemanusiaan', 'ekonomi': 'Ekonomi',
                      'dakwah': 'Dakwah/Advokasi', 'qurban': 'Qurban'}
-LAZ_KODE_DIKECUALIKAN_PREFIX = ('5.1.', '5.3.', '5.4.', '5.2.8')  # asnaf zakat, beban amil, wakaf, hibah antar-dana
+LAZ_KODE_DIKECUALIKAN_PREFIX = ('5.1.', '5.3.', '5.4.', '5.2.8', '5.5.9')  # asnaf zakat, beban amil, wakaf, hibah antar-dana, hak amil terikat
 
 def format_bulan(b):
     try:
@@ -892,6 +892,112 @@ def _dana_summary(conn, bulan):
     return data
 
 
+def _pastikan_mutasi_kas(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS mutasi_kas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, tanggal TEXT NOT NULL,
+        dari_akun_id INTEGER NOT NULL REFERENCES akun_kas(id),
+        ke_akun_id INTEGER NOT NULL REFERENCES akun_kas(id),
+        jumlah REAL NOT NULL CHECK(jumlah > 0), keterangan TEXT, no_bukti TEXT,
+        user_id INTEGER REFERENCES users(id),
+        created_at TEXT DEFAULT (datetime('now','localtime')),
+        CHECK(dari_akun_id != ke_akun_id))""")
+
+
+def saldo_akun_kas(conn, sampai):
+    """Saldo fisik per akun kas/bank s/d tanggal `sampai`: transaksi + mutasi antar
+    akun. Saldo awal manual (sblm akun_kas_id ada) ditaruh di Kas Tunai, konsisten
+    dgn backfill data lama di migrate()."""
+    _pastikan_mutasi_kas(conn)
+    saldo = {r[0]: r[1] for r in conn.execute("""
+        SELECT akun_kas_id, SUM(CASE WHEN jenis='masuk' THEN jumlah ELSE -jumlah END)
+        FROM transaksi WHERE tanggal <= ? AND akun_kas_id IS NOT NULL GROUP BY akun_kas_id""", (sampai,))}
+    for m in conn.execute("SELECT dari_akun_id, ke_akun_id, jumlah FROM mutasi_kas WHERE tanggal <= ?", (sampai,)):
+        saldo[m[0]] = saldo.get(m[0], 0) - m[2]
+        saldo[m[1]] = saldo.get(m[1], 0) + m[2]
+    manual = sum(get_saldo_awal(conn).values())
+    hasil = []
+    for a in conn.execute("SELECT * FROM akun_kas WHERE aktif=1 ORDER BY urutan, nama"):
+        s = saldo.get(a['id'], 0) + (manual if a['jenis'] == 'tunai' else 0)
+        hasil.append({'id': a['id'], 'nama': a['nama'], 'jenis': a['jenis'], 'saldo': s})
+    return hasil
+
+
+@app.route('/admin/mutasi-kas')
+@admin_required
+def admin_mutasi_kas():
+    bulan = request.args.get('bulan', get_tanggal_kerja()[:7])
+    conn = get_db()
+    saldo = saldo_akun_kas(conn, get_tanggal_kerja())
+    mutasi = conn.execute("""
+        SELECT m.*, a.nama AS dari_nama, b.nama AS ke_nama, u.nama AS petugas
+        FROM mutasi_kas m JOIN akun_kas a ON a.id=m.dari_akun_id JOIN akun_kas b ON b.id=m.ke_akun_id
+        LEFT JOIN users u ON u.id=m.user_id
+        WHERE strftime('%Y-%m', m.tanggal)=? ORDER BY m.tanggal DESC, m.id DESC""", (bulan,)).fetchall()
+    conn.close()
+    return render_template('admin/mutasi_kas.html', saldo=saldo, mutasi=mutasi, bulan=bulan,
+                           tanggal_kerja=get_tanggal_kerja())
+
+
+@app.route('/admin/mutasi-kas/tambah', methods=['POST'])
+@admin_required
+def admin_mutasi_kas_tambah():
+    f = request.form
+    tanggal = f.get('tanggal') or ''
+    jumlah = parse_jumlah(f.get('jumlah'))
+    conn = get_db()
+    _pastikan_mutasi_kas(conn)
+    aktif = {r[0] for r in conn.execute("SELECT id FROM akun_kas WHERE aktif=1")}
+    try:
+        dari, ke = int(f.get('dari_akun_id')), int(f.get('ke_akun_id'))
+    except (TypeError, ValueError):
+        dari = ke = None
+    pesan = None
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', tanggal):
+        pesan = 'Tanggal tidak valid.'
+    elif dari not in aktif or ke not in aktif:
+        pesan = 'Pilih akun asal dan akun tujuan.'
+    elif dari == ke:
+        pesan = 'Akun asal dan tujuan tidak boleh sama.'
+    elif jumlah is None:
+        pesan = 'Jumlah tidak valid — harus angka lebih dari 0.'
+    elif not (f.get('keterangan') or '').strip():
+        pesan = 'Keterangan wajib diisi (mis. "Setor kas tunai ke BSI").'
+    if pesan:
+        conn.close(); flash(pesan, 'danger')
+        return redirect(url_for('admin_mutasi_kas'))
+    conn.execute("""INSERT INTO mutasi_kas (tanggal, dari_akun_id, ke_akun_id, jumlah, keterangan, no_bukti, user_id)
+                    VALUES (?,?,?,?,?,?,?)""",
+                 (tanggal, dari, ke, jumlah, f['keterangan'].strip(), (f.get('no_bukti') or '').strip(),
+                  session['user_id']))
+    conn.commit(); conn.close()
+    flash('Mutasi kas dicatat. Saldo per jenis dana tidak berubah — hanya posisi uangnya.', 'success')
+    return redirect(url_for('admin_mutasi_kas', bulan=tanggal[:7]))
+
+
+@app.route('/admin/mutasi-kas/hapus/<int:id>', methods=['POST'])
+@admin_required
+def admin_mutasi_kas_hapus(id):
+    alasan = (request.form.get('alasan') or '').strip()
+    conn = get_db()
+    _pastikan_mutasi_kas(conn)
+    row = conn.execute("SELECT * FROM mutasi_kas WHERE id=?", (id,)).fetchone()
+    if row and alasan:
+        catat_log_hapus(conn, 'mutasi_kas', row, alasan)
+        conn.execute("DELETE FROM mutasi_kas WHERE id=?", (id,))
+        conn.commit()
+        flash('Mutasi kas dihapus (tercatat di log penghapusan).', 'warning')
+    else:
+        flash('Alasan penghapusan wajib diisi.' if row else 'Mutasi tidak ditemukan.', 'danger')
+    conn.close()
+    return redirect(url_for('admin_mutasi_kas', bulan=(row['tanggal'][:7] if row else None)))
+
+
+@app.route('/admin/panduan-jurnal')
+@admin_required
+def admin_panduan_jurnal():
+    return render_template('admin/panduan_jurnal.html')
+
+
 @app.route('/admin/laporan/neraca')
 @admin_required
 def laporan_neraca():
@@ -916,20 +1022,7 @@ def laporan_neraca():
     # saldo per jenis dana di atas (punyanya siapa/utk apa). Lihat init_db.py &
     # insert_transaksi() utk rasionalnya. Saldo awal manual (sblm akun_kas_id ada)
     # ditaruh semua di Kas Tunai, konsisten dgn backfill data lama di migrate().
-    akun_kas_list = conn.execute("SELECT * FROM akun_kas WHERE aktif=1 ORDER BY urutan, nama").fetchall()
-    akun_kas_rows = conn.execute("""
-        SELECT akun_kas_id, COALESCE(SUM(CASE WHEN jenis='masuk' THEN jumlah ELSE -jumlah END),0) as saldo
-        FROM transaksi WHERE tanggal <= ? AND akun_kas_id IS NOT NULL
-        GROUP BY akun_kas_id
-    """, (ld,)).fetchall()
-    akun_kas_saldo = {r['akun_kas_id']: r['saldo'] for r in akun_kas_rows}
-    total_saldo_manual = sum(saldo_manual.values())
-    akun_kas_data = []
-    for a in akun_kas_list:
-        s = akun_kas_saldo.get(a['id'], 0)
-        if a['jenis'] == 'tunai':
-            s += total_saldo_manual
-        akun_kas_data.append({'nama': a['nama'], 'jenis': a['jenis'], 'saldo': s})
+    akun_kas_data = saldo_akun_kas(conn, ld)
     total_akun_kas = sum(d['saldo'] for d in akun_kas_data)
     belum_diklasifikasi = total_aset - total_akun_kas
 
@@ -3343,8 +3436,10 @@ def admin_jurnal():
     coa_all = conn.execute(
         "SELECT id, kode, nama, kelompok, jenis_dana FROM chart_of_accounts WHERE aktif=1 ORDER BY kode"
     ).fetchall()
+    hak_amil = hitung_hak_amil(conn, bulan)
     conn.close()
-    return render_template('admin/jurnal.html', jurnal=jurnal, coa_all=coa_all, bulan=bulan)
+    return render_template('admin/jurnal.html', jurnal=jurnal, coa_all=coa_all, bulan=bulan,
+                           hak_amil=hak_amil)
 
 @app.route('/admin/jurnal/tambah', methods=['POST'])
 @admin_required
@@ -3389,9 +3484,10 @@ def admin_jurnal_tambah():
     elif k['kelompok'] != 'penyaluran_beban':
         pesan = (f"Akun kredit harus akun penyaluran/hibah (5.x, mis. 5.2.8 Hibah ke Dana Lain), "
                  f"bukan {k['kode']} {k['nama']}.")
-    elif k['jenis_dana'] == 'infak_terikat':
-        pesan = (f"Dana infak terikat ({k['nama']}) tidak boleh dipindah ke program lain — "
-                 "itu amanah donatur. Tutup kekurangan dari infak tidak terikat (5.2.8).")
+    elif k['jenis_dana'] == 'infak_terikat' and not data.get('izin_terikat'):
+        pesan = (f"Dana infak terikat ({k['nama']}) adalah amanah donatur. Pindahkan hanya bila "
+                 "donasi memang dialihkan atas persetujuan donatur — centang konfirmasinya. "
+                 "Untuk menutup defisit program, ambil dari infak tidak terikat (5.2.8).")
     if pesan:
         conn.close(); flash(pesan, 'danger')
         return redirect(url_for('admin_jurnal'))
@@ -3403,33 +3499,132 @@ def admin_jurnal_tambah():
             flash('Jurnal ini sudah tercatat sebelumnya — tidak dicatat ganda.', 'warning')
             return redirect(url_for('admin_jurnal'))
 
-    cur = conn.execute("""INSERT INTO jurnal
-        (tanggal, no_bukti, keterangan, debit_coa_id, kredit_coa_id, jumlah, user_id, client_uuid)
-        VALUES (?,?,?,?,?,?,?,?)""",
-        (tanggal, no_bukti, keterangan, debit_coa_id, kredit_coa_id, jumlah,
-         session['user_id'], client_uuid))
-    jurnal_id = cur.lastrowid
-
-    debit_coa = conn.execute("SELECT jenis_dana, jenis_transaksi FROM chart_of_accounts WHERE id=?",
-                              (debit_coa_id,)).fetchone()
-    kredit_coa = conn.execute("SELECT jenis_dana, jenis_transaksi FROM chart_of_accounts WHERE id=?",
-                               (kredit_coa_id,)).fetchone()
-
-    conn.execute("""INSERT INTO transaksi
-        (tanggal, jenis, jenis_dana, coa_id, jumlah, keterangan, user_id, jurnal_id)
-        VALUES (?,?,?,?,?,?,?,?)""",
-        (tanggal, 'masuk', debit_coa['jenis_dana'] if debit_coa else None,
-         debit_coa_id, jumlah, f'[Jurnal] {keterangan}', session['user_id'], jurnal_id))
-
-    conn.execute("""INSERT INTO transaksi
-        (tanggal, jenis, jenis_dana, coa_id, jumlah, keterangan, user_id, jurnal_id)
-        VALUES (?,?,?,?,?,?,?,?)""",
-        (tanggal, 'keluar', kredit_coa['jenis_dana'] if kredit_coa else None,
-         kredit_coa_id, jumlah, f'[Jurnal] {keterangan}', session['user_id'], jurnal_id))
-
+    buat_jurnal(conn, tanggal, keterangan, debit_coa_id, kredit_coa_id, jumlah,
+                session['user_id'], no_bukti, client_uuid)
     conn.commit(); conn.close()
     flash('Jurnal berhasil dicatat.', 'success')
     return redirect(url_for('admin_jurnal'))
+
+
+def buat_jurnal(conn, tanggal, keterangan, debit_coa_id, kredit_coa_id, jumlah, user_id,
+                no_bukti='', client_uuid=None):
+    """Catat 1 jurnal + 2 kakinya di transaksi (debit = 'masuk' dana tujuan, kredit =
+    'keluar' dana asal). Tidak commit -- pemanggil yg commit. Validasi akun ada di
+    admin_jurnal_tambah(); pemanggil lain (hak amil, skrip koreksi) memilih akun sendiri."""
+    jurnal_id = conn.execute("""INSERT INTO jurnal
+        (tanggal, no_bukti, keterangan, debit_coa_id, kredit_coa_id, jumlah, user_id, client_uuid)
+        VALUES (?,?,?,?,?,?,?,?)""",
+        (tanggal, no_bukti, keterangan, debit_coa_id, kredit_coa_id, jumlah,
+         user_id, client_uuid)).lastrowid
+    for jenis, coa_id in (('masuk', debit_coa_id), ('keluar', kredit_coa_id)):
+        dana = conn.execute("SELECT jenis_dana FROM chart_of_accounts WHERE id=?", (coa_id,)).fetchone()
+        conn.execute("""INSERT INTO transaksi
+            (tanggal, jenis, jenis_dana, coa_id, jumlah, keterangan, user_id, jurnal_id)
+            VALUES (?,?,?,?,?,?,?,?)""",
+            (tanggal, jenis, dana['jenis_dana'] if dana else None, coa_id, jumlah,
+             f'[Jurnal] {keterangan}', user_id, jurnal_id))
+    return jurnal_id
+
+
+# ── Hak Amil ─────────────────────────────────────────────────────────────────
+# Kebijakan lembaga (Des 2026): bagian amil 12,5% dari penerimaan zakat, 20% dari
+# penerimaan infak terikat (per program), 0% dari infak tidak terikat. Dicatat
+# bulanan sbg jurnal: kredit akun hak amil dana asal, debit 4.3.1/4.3.2.
+PERSEN_HAK_AMIL = {'zakat': 0.125, 'infak_terikat': 0.20}
+KODE_HAK_AMIL_TERIKAT = '5.5.9'   # induk akun "Hak Amil [KODE]" per program terikat
+
+
+def _akun_hak_amil_program(conn, kode_program, label):
+    """Akun penyaluran 'Hak Amil <program> [KODE]' -- kode program sama dgn akun
+    penerimaannya, jadi potongan ini mengurangi saldo program itu di laporan Saldo
+    per Program. Dibuat sekali saat pertama dibutuhkan."""
+    row = conn.execute("SELECT id FROM chart_of_accounts WHERE parent_kode=? AND nama LIKE ?",
+                       (KODE_HAK_AMIL_TERIKAT, f'%[{kode_program}]')).fetchone()
+    if row:
+        return row['id']
+    if not conn.execute("SELECT 1 FROM chart_of_accounts WHERE kode=?", (KODE_HAK_AMIL_TERIKAT,)).fetchone():
+        conn.execute("""INSERT INTO chart_of_accounts (kode,nama,kelompok,jenis_dana,parent_kode,jenis_transaksi)
+                        VALUES (?,?,?,?,?,NULL)""",
+                     (KODE_HAK_AMIL_TERIKAT, 'Hak Amil dari Infak Terikat', 'penyaluran_beban',
+                      'infak_terikat', '5.5'))
+    n = conn.execute("SELECT COUNT(*) FROM chart_of_accounts WHERE parent_kode=?",
+                     (KODE_HAK_AMIL_TERIKAT,)).fetchone()[0]
+    return conn.execute("""INSERT INTO chart_of_accounts (kode,nama,kelompok,jenis_dana,parent_kode,jenis_transaksi)
+                           VALUES (?,?,?,?,?,?)""",
+                        (f'{KODE_HAK_AMIL_TERIKAT}.{n + 1:02d}', f'Hak Amil {label} [{kode_program}]',
+                         'penyaluran_beban', 'infak_terikat', KODE_HAK_AMIL_TERIKAT, 'keluar')).lastrowid
+
+
+def hitung_hak_amil(conn, bulan):
+    """Basis = donasi masuk bulan itu (tanpa kaki jurnal & tanpa hibah antar-dana).
+    'sudah' = jurnal hak amil yg sudah tercatat di bulan itu, jadi tombol aman diulang."""
+    fd, ld = f'{bulan}-01', _last_day(bulan)
+    hibah = _hibah_leg_ids(conn)
+    basis = {}
+    for r in conn.execute("""
+        SELECT t.id, t.jumlah, t.jenis_dana, c.nama FROM transaksi t
+        JOIN chart_of_accounts c ON c.id=t.coa_id
+        WHERE t.jenis='masuk' AND t.jurnal_id IS NULL AND c.kelompok='penerimaan'
+          AND t.jenis_dana IN ('zakat','infak_terikat') AND t.tanggal BETWEEN ? AND ?""", (fd, ld)):
+        if r['id'] in hibah:
+            continue
+        if r['jenis_dana'] == 'zakat':
+            kunci, label = 'zakat', 'Zakat'
+        else:
+            kode = _program_code(r['nama'])
+            if not kode:
+                continue  # infak terikat tanpa kode program (akun induk) -- tak bisa dipotong per program
+            kunci, label = kode, re.sub(r"\s*\[.*?\]\s*$", '', r['nama']).replace('Infaq Terikat ', '').strip()
+        b = basis.setdefault(kunci, {'kunci': kunci, 'label': label, 'jenis_dana': r['jenis_dana'], 'basis': 0})
+        b['basis'] += r['jumlah']
+
+    zakat_amil = conn.execute("SELECT id FROM chart_of_accounts WHERE kode='5.1.3'").fetchone()['id']
+    hasil = []
+    for b in sorted(basis.values(), key=lambda x: (x['jenis_dana'] != 'zakat', x['kunci'])):
+        b['persen'] = PERSEN_HAK_AMIL[b['jenis_dana']]
+        b['hak'] = int(round(b['basis'] * b['persen']))
+        if b['jenis_dana'] == 'zakat':
+            kredit = zakat_amil
+        else:
+            r = conn.execute("SELECT id FROM chart_of_accounts WHERE parent_kode=? AND nama LIKE ?",
+                             (KODE_HAK_AMIL_TERIKAT, f"%[{b['kunci']}]")).fetchone()
+            kredit = r['id'] if r else None
+        b['sudah'] = conn.execute("""SELECT COALESCE(SUM(jumlah),0) FROM jurnal
+                                     WHERE kredit_coa_id=? AND tanggal BETWEEN ? AND ?""",
+                                  (kredit, fd, ld)).fetchone()[0] if kredit else 0
+        b['kurang'] = b['hak'] - int(b['sudah'])
+        hasil.append(b)
+    return hasil
+
+
+@app.route('/admin/jurnal/hak-amil', methods=['POST'])
+@admin_required
+def admin_jurnal_hak_amil():
+    bulan = request.form.get('bulan', '')
+    if not re.fullmatch(r'\d{4}-\d{2}', bulan):
+        flash('Bulan tidak valid.', 'danger')
+        return redirect(url_for('admin_jurnal'))
+    conn = get_db()
+    tanggal = min(_last_day(bulan), get_tanggal_kerja())
+    debit = {'zakat': conn.execute("SELECT id FROM chart_of_accounts WHERE kode='4.3.1'").fetchone()['id'],
+             'infak_terikat': conn.execute("SELECT id FROM chart_of_accounts WHERE kode='4.3.2'").fetchone()['id']}
+    n = 0
+    for b in hitung_hak_amil(conn, bulan):
+        if b['kurang'] <= 0:
+            continue
+        if b['jenis_dana'] == 'zakat':
+            kredit = conn.execute("SELECT id FROM chart_of_accounts WHERE kode='5.1.3'").fetchone()['id']
+        else:
+            kredit = _akun_hak_amil_program(conn, b['kunci'], b['label'])
+        persen = f"{b['persen'] * 100:g}".replace('.', ',')
+        basis_rp = f"{int(b['basis']):,}".replace(',', '.')
+        buat_jurnal(conn, tanggal, f"Hak amil {persen}% dari {b['label']} {bulan} (basis Rp {basis_rp})",
+                    debit[b['jenis_dana']], kredit, b['kurang'], session['user_id'])
+        n += 1
+    conn.commit(); conn.close()
+    flash(f'{n} jurnal hak amil {bulan} dicatat.' if n else f'Hak amil {bulan} sudah lengkap, tidak ada yang dicatat.',
+          'success' if n else 'info')
+    return redirect(url_for('admin_jurnal', bulan=bulan))
 
 @app.route('/admin/jurnal/hapus/<int:id>', methods=['POST'])
 @admin_required

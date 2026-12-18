@@ -5,7 +5,10 @@
   2. Koleksi dari HP masuk sub-akun Kencleng/Kotak Infaq, bukan induk 4.2.2.
   3. Hapus transaksi wajib alasan, tercatat di log_hapus, jadwal koleksi ikut
      dikembalikan; leg jurnal tidak bisa dihapus sepotong.
-  4. Jurnal: kredit akun penerimaan / dana terikat / tanpa keterangan ditolak.
+  4. Jurnal: kredit akun penerimaan / tanpa keterangan ditolak; dana terikat
+     hanya dengan konfirmasi persetujuan donatur.
+  5. Hak amil bulanan (zakat 12,5%, infak terikat 20% per program), tidak dobel.
+  6. Mutasi antar akun kas mengubah saldo akun kas, wajib keterangan & alasan hapus.
 
 Jalankan:  python test_audit_2026.py
 Memakai database sementara, tidak menyentuh data/keuangan.db.
@@ -107,9 +110,56 @@ jid = db.execute("SELECT id FROM jurnal").fetchone()[0]
 c.post(f'/admin/jurnal/hapus/{jid}', data={'alasan': 'uji'})
 assert db.execute("SELECT COUNT(*) FROM jurnal").fetchone()[0] == 0
 assert db.execute("SELECT COUNT(*) FROM log_hapus WHERE tabel='jurnal'").fetchone()[0] == 1
+# pengalihan dana terikat sah bila dikonfirmasi disetujui donatur (pola jurnal 8)
+c.post('/admin/jurnal/tambah', data=dict(tanggal='2026-10-14', debit_coa_id=coa('4.2.1.15'), kredit_coa_id=BW,
+                                         jumlah='250000', keterangan='Pengalihan BW ke AB', izin_terikat='1'))
+assert db.execute("SELECT COUNT(*) FROM jurnal").fetchone()[0] == 1
+db.execute("DELETE FROM transaksi WHERE jurnal_id IS NOT NULL"); db.execute("DELETE FROM jurnal"); db.commit()
+
+# ── 5. Hak amil: zakat 12,5%, infak terikat 20% per program, tidak terikat 0 ─
+db.executemany("INSERT INTO transaksi (tanggal,jenis,jenis_dana,coa_id,jumlah) VALUES (?,?,?,?,?)",
+               [('2026-06-05', 'masuk', 'zakat', coa('4.1.1'), 4000000),
+                ('2026-06-06', 'masuk', 'infak_terikat', CY, 2000000),
+                ('2026-06-07', 'masuk', 'infak_tidak_terikat', KC, 900000)])
+db.commit()
+assert c.get('/admin/jurnal?bulan=2026-06').status_code == 200
+c.post('/admin/jurnal/hak-amil', data={'bulan': '2026-06'})
+hj = {r['kode']: r['jumlah'] for r in db.execute(
+    "SELECT ck.kode, j.jumlah FROM jurnal j JOIN chart_of_accounts ck ON ck.id=j.kredit_coa_id")}
+assert hj == {'5.1.3': 500000, '5.5.9.01': 400000}, hj
+assert '[CY]' in db.execute("SELECT nama FROM chart_of_accounts WHERE kode='5.5.9.01'").fetchone()[0]
+c.post('/admin/jurnal/hak-amil', data={'bulan': '2026-06'})          # diulang: tidak dobel
+assert db.execute("SELECT COUNT(*) FROM jurnal").fetchone()[0] == 2
+with maal.app.app_context():
+    assert all(b['kurang'] == 0 for b in maal.hitung_hak_amil(maal.get_db(), '2026-06'))
+import laz_pusat_report                                  # noqa: E402
+p = laz_pusat_report.pentasyarufan(db, 2026)
+assert p['zakat_asnaf'][6]['amil'] == 500000 and p['infaq'][6]['infaq_terikat'] == 0
+assert p['infaq'][6]['untuk_amil'] == 400000, p['infaq'][6]
+
+# ── 6. Mutasi antar akun kas ─────────────────────────────────────────────────
+kas = lambda: {a['nama']: a['saldo'] for a in maal.saldo_akun_kas(maal.get_db(), '2026-12-31')}
+sebelum = kas()
+tunai, bsi = (db.execute("SELECT id FROM akun_kas WHERE nama=?", (n,)).fetchone()[0] for n in ('Kas Tunai', 'Bank BSI'))
+c.post('/admin/mutasi-kas/tambah', data=dict(tanggal='2026-06-10', dari_akun_id=tunai, ke_akun_id=tunai,
+                                             jumlah='300000', keterangan='x'))
+c.post('/admin/mutasi-kas/tambah', data=dict(tanggal='2026-06-10', dari_akun_id=tunai, ke_akun_id=bsi,
+                                             jumlah='300000', keterangan=''))
+assert db.execute("SELECT COUNT(*) FROM mutasi_kas").fetchone()[0] == 0
+c.post('/admin/mutasi-kas/tambah', data=dict(tanggal='2026-06-10', dari_akun_id=tunai, ke_akun_id=bsi,
+                                             jumlah='300000', keterangan='Setor kas ke BSI'))
+sesudah = kas()
+assert sesudah['Kas Tunai'] == sebelum['Kas Tunai'] - 300000 and sesudah['Bank BSI'] == sebelum['Bank BSI'] + 300000
+mid = db.execute("SELECT id FROM mutasi_kas").fetchone()[0]
+c.post(f'/admin/mutasi-kas/hapus/{mid}', data={'alasan': ''})
+assert db.execute("SELECT COUNT(*) FROM mutasi_kas").fetchone()[0] == 1
+c.post(f'/admin/mutasi-kas/hapus/{mid}', data={'alasan': 'salah input'})
+assert db.execute("SELECT COUNT(*) FROM mutasi_kas").fetchone()[0] == 0
+assert db.execute("SELECT COUNT(*) FROM log_hapus WHERE tabel='mutasi_kas'").fetchone()[0] == 1
 
 # halaman tetap render
-for url in ('/admin/transaksi?bulan=2026-09', '/admin/jurnal?bulan=2026-11'):
+for url in ('/admin/transaksi?bulan=2026-09', '/admin/jurnal?bulan=2026-11', '/admin/mutasi-kas',
+            '/admin/panduan-jurnal', '/admin/laporan/neraca?bulan=2026-06', '/admin/laporan/saldo-program?bulan=2026-06'):
     assert c.get(url).status_code == 200, url
 
 print('SEMUA UJI LOLOS')
