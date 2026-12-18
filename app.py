@@ -689,12 +689,37 @@ def tambah_transaksi():
         conn.close()
         flash(str(e), 'danger')
         return redirect(url_for('admin_transaksi'))
-    conn.commit(); conn.close()
+    conn.commit()
     if dup:
         flash('Transaksi ini sudah tercatat sebelumnya — tidak dicatat ganda.', 'warning')
     else:
         flash('Transaksi berhasil dicatat.', 'success')
+        if data['jenis'] == 'keluar' and data.get('coa_id'):
+            for pesan in peringatan_saldo_minus(conn, int(data['coa_id']), data['tanggal']):
+                flash(pesan, 'warning')
+    conn.close()
     return redirect(url_for('admin_transaksi'))
+
+
+def _rp(n):
+    return f"{n:,.0f}".replace(',', '.')
+
+
+def peringatan_saldo_minus(conn, coa_id, tanggal):
+    """Audit 2026: zakat, amil & Kas Tunai minus berbulan-bulan tanpa ada yg sadar.
+    Transaksi tetap tersimpan (bisa sah, mis. ditutup hibah sesudahnya), tapi admin
+    langsung diberi tahu dana/akun mana yg jadi minus & apa langkahnya."""
+    pesan = []
+    label, saldo = saldo_program_akun(conn, coa_id, tanggal[:7])
+    if label and saldo < 0:
+        pesan.append(f"Perhatian: saldo {label} sekarang minus Rp {_rp(-saldo)}. Penyaluran melebihi "
+                     "dana yang ada — cek lagi akunnya, atau tutup dengan hibah dari infak tidak "
+                     "terikat (lihat Panduan Jurnal).")
+    for a in saldo_akun_kas(conn, tanggal):
+        if a['saldo'] < 0:
+            pesan.append(f"Perhatian: saldo akun kas {a['nama']} minus Rp {_rp(-a['saldo'])} per tanggal ini. "
+                         "Cek akun kas transaksi (tunai/bank) atau catat Mutasi Kas/Bank.")
+    return pesan
 
 @app.route('/admin/transaksi/<int:id>/kirim-notif', methods=['POST'])
 @admin_required
@@ -1226,26 +1251,36 @@ def api_coa_saldo(coa_id):
         conn.close()
         return jsonify(ok=False), 404
 
-    groups, tidak_terikat, coa_key = _hitung_saldo_program(conn, bulan)
+    label, saldo, catatan = saldo_program_akun(conn, coa_id, bulan, dengan_catatan=True)
     conn.close()
-
-    if akun['jenis_dana'] == 'infak_tidak_terikat':
-        return jsonify(ok=True, label='Infaq Tidak Terikat (gabungan)',
-                        saldo=tidak_terikat['saldo_akhir'],
-                        catatan='dikelola sbg satu saldo gabungan (Kotak Infaq+Kencleng+Tunai)')
-
-    if akun['kode'] == '5.1.2':  # Miskin: dialokasikan otomatis dr Fidyah/ZF/ZM, tdk py saldo sendiri
-        total_zakat = sum(g['saldo_akhir'] for g in groups.values() if g['jenis_dana'] == 'zakat')
-        return jsonify(ok=True, label='Total Dana Zakat (Fidyah + Zakat Fitrah + Zakat Maal)',
-                        saldo=total_zakat,
-                        catatan='Miskin dialokasikan otomatis dr saldo zakat, tdk py saldo terpisah')
-
-    key = coa_key.get(coa_id)
-    g = groups.get(key)
-    if not g:
+    if label is None:
         return jsonify(ok=False)
-    label = g['label'] + (f" [{g['code']}]" if g['code'] else '')
-    return jsonify(ok=True, label=label, saldo=g['saldo_akhir'])
+    return jsonify(ok=True, label=label, saldo=saldo, **({'catatan': catatan} if catatan else {}))
+
+
+def saldo_program_akun(conn, coa_id, bulan, dengan_catatan=False):
+    """Saldo dana tempat akun ini menginduk s/d akhir `bulan`: per program utk infak
+    terikat, gabungan utk infak tidak terikat, total dana utk zakat & amil (akun asnaf
+    & beban amil tak punya saldo sendiri). Return (label, saldo[, catatan]); label None
+    bila akun tak dikenal. Dipakai popup saldo & peringatan saldo minus."""
+    akun = conn.execute("SELECT jenis_dana FROM chart_of_accounts WHERE id=?", (coa_id,)).fetchone()
+    groups, tidak_terikat, coa_key = _hitung_saldo_program(conn, bulan)
+    hasil = (None, 0, None)
+    if not akun:
+        pass
+    elif akun['jenis_dana'] == 'infak_tidak_terikat':
+        hasil = ('Infaq Tidak Terikat (gabungan)', tidak_terikat['saldo_akhir'],
+                 'dikelola sbg satu saldo gabungan (Kotak Infaq+Kencleng+Tunai)')
+    elif akun['jenis_dana'] in ('zakat', 'amil'):
+        total = sum(g['saldo_akhir'] for g in groups.values() if g['jenis_dana'] == akun['jenis_dana'])
+        hasil = (('Total Dana Zakat (Fidyah + Zakat Fitrah + Zakat Maal)', total,
+                  'penyaluran zakat diambil dr total saldo zakat, tdk py saldo terpisah')
+                 if akun['jenis_dana'] == 'zakat' else ('Dana Amil (gabungan)', total, None))
+    else:
+        g = groups.get(coa_key.get(coa_id))
+        if g:
+            hasil = (g['label'] + (f" [{g['code']}]" if g['code'] else ''), g['saldo_akhir'], None)
+    return hasil if dengan_catatan else hasil[:2]
 
 
 def _program_registry(conn):

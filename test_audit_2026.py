@@ -9,11 +9,13 @@
      hanya dengan konfirmasi persetujuan donatur.
   5. Hak amil bulanan (zakat 12,5%, infak terikat 20% per program), tidak dobel.
   6. Mutasi antar akun kas mengubah saldo akun kas, wajib keterangan & alasan hapus.
+  7. Penyaluran yang membuat dana/akun kas minus tetap tersimpan tapi diberi peringatan.
 
 Jalankan:  python test_audit_2026.py
 Memakai database sementara, tidak menyentuh data/keuangan.db.
 """
 import os
+import re
 import sqlite3
 import tempfile
 
@@ -156,6 +158,21 @@ assert db.execute("SELECT COUNT(*) FROM mutasi_kas").fetchone()[0] == 1
 c.post(f'/admin/mutasi-kas/hapus/{mid}', data={'alasan': 'salah input'})
 assert db.execute("SELECT COUNT(*) FROM mutasi_kas").fetchone()[0] == 0
 assert db.execute("SELECT COUNT(*) FROM log_hapus WHERE tabel='mutasi_kas'").fetchone()[0] == 1
+
+# ── 7. Peringatan saldo minus saat penyaluran (transaksi tetap tersimpan) ────
+n0 = n_trx()
+html = tambah(jenis='keluar', coa_id=coa('5.1.1'), donatur_id='', jumlah='99000000',
+              tanggal='2026-06-20', keterangan='uji minus')
+assert n_trx() == n0 + 1
+assert 'saldo Total Dana Zakat' in html and 'minus' in html, html[-800:]
+assert 'akun kas Kas Tunai minus' in html
+db.execute("DELETE FROM transaksi WHERE keterangan='uji minus'"); db.commit()
+tambah(jenis='masuk', coa_id=coa('4.1.1'), donatur_id=2, jumlah='50000', tanggal='2026-06-01',
+       keterangan='uji kas')                                   # isi Kas Tunai dulu
+html = tambah(jenis='keluar', coa_id=coa('5.1.1'), donatur_id='', jumlah='1000',
+              tanggal='2026-06-21', keterangan='uji kecil')
+assert 'Perhatian' not in html, re.findall(r'Perhatian[^<]*', html)
+db.execute("DELETE FROM transaksi WHERE keterangan IN ('uji kas','uji kecil')"); db.commit()
 
 # halaman tetap render
 for url in ('/admin/transaksi?bulan=2026-09', '/admin/jurnal?bulan=2026-11', '/admin/mutasi-kas',
